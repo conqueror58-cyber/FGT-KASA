@@ -1,0 +1,966 @@
+import React, { useMemo, useState } from 'react';
+import { Calendar, ChevronLeft, ChevronRight, FileDown, FileText, Pencil, Plus, Trash2, Users, X } from 'lucide-react';
+import { useFinans } from '../context/FinansContext';
+import { AvatarColor, PeriodPreset, Person } from '../types/finance';
+import {
+  addMonths,
+  formatDateTR,
+  formatMonthLabel,
+  formatTRY,
+  getExpenseInstallmentSlices,
+  getMonthOptions,
+  getPeriodSubtitle,
+  getTodayDateStr,
+  isMonthInPeriod,
+} from '../lib/format';
+import { exportPersonStatementPdf, PersonStatementExpenseRow } from '../lib/pdf';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { PeriodSelector } from '../components/PeriodSelector';
+
+type StatementPeriodMode = PeriodPreset | 'custom_range';
+
+const STATEMENT_PERIOD_OPTIONS: { value: StatementPeriodMode; label: string }[] = [
+  { value: 'this_month', label: 'Bu ay' },
+  { value: 'last_month', label: 'Geçen ay' },
+  { value: 'last_3_months', label: 'Son 3 ay' },
+  { value: 'this_year', label: 'Bu yıl' },
+  { value: 'custom_range', label: 'Dönem aralığı' },
+  { value: 'all_time', label: 'Tüm zamanlar' },
+];
+
+const AVATAR_STYLES: Record<AvatarColor, string> = {
+  emerald: 'bg-emerald-500 text-white',
+  blue: 'bg-blue-500 text-white',
+  pink: 'bg-pink-500 text-white',
+  orange: 'bg-orange-500 text-white',
+  violet: 'bg-violet-500 text-white',
+  teal: 'bg-teal-500 text-white',
+  slate: 'bg-slate-600 text-white',
+};
+
+const AVATAR_COLORS: { value: AvatarColor; label: string; dot: string }[] = [
+  { value: 'emerald', label: 'Zümrüt', dot: 'bg-emerald-500' },
+  { value: 'blue', label: 'Mavi', dot: 'bg-blue-500' },
+  { value: 'pink', label: 'Pembe', dot: 'bg-pink-500' },
+  { value: 'orange', label: 'Turuncu', dot: 'bg-orange-500' },
+  { value: 'violet', label: 'Mor', dot: 'bg-violet-500' },
+  { value: 'teal', label: 'Deniz', dot: 'bg-teal-500' },
+  { value: 'slate', label: 'Arduvaz', dot: 'bg-slate-600' },
+];
+
+export function PeoplePage() {
+  const {
+    people,
+    personMetricsMap,
+    expenses,
+    collections,
+    accounts,
+    creditCards,
+    periodPreset,
+    setPeriodPreset,
+    anchorMonth,
+    setAnchorMonth,
+    savePerson,
+    deletePerson,
+    saveCollection,
+    deleteCollection,
+    pushToast,
+  } = useFinans();
+
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingPerson, setEditingPerson] = useState<Person | null>(null);
+  const [name, setName] = useState('');
+  const [relation, setRelation] = useState('');
+  const [avatarColor, setAvatarColor] = useState<AvatarColor>('emerald');
+  const [submitting, setSubmitting] = useState(false);
+
+  const [statementPerson, setStatementPerson] = useState<Person | null>(null);
+  const [stmtMode, setStmtMode] = useState<StatementPeriodMode>(periodPreset);
+  const [stmtAnchorMonth, setStmtAnchorMonth] = useState<string>(anchorMonth);
+  const [stmtStartMonth, setStmtStartMonth] = useState<string>(() => addMonths(anchorMonth, -2));
+  const [stmtEndMonth, setStmtEndMonth] = useState<string>(anchorMonth);
+  const [exportingPdf, setExportingPdf] = useState(false);
+
+  const [colAmount, setColAmount] = useState('');
+  const [colDate, setColDate] = useState(getTodayDateStr());
+  const [colPeriodMonth, setColPeriodMonth] = useState(anchorMonth);
+  const [colPeriodTouched, setColPeriodTouched] = useState(false);
+  const [colAccountId, setColAccountId] = useState('');
+  const [colNote, setColNote] = useState('');
+
+  const [deleteTarget, setDeleteTarget] = useState<Person | null>(null);
+
+  const cardMap = useMemo(
+    () => new Map(creditCards.map((c) => [c.id, c])),
+    [creditCards],
+  );
+  const accountMap = useMemo(
+    () => new Map(accounts.map((a) => [a.id, a])),
+    [accounts],
+  );
+
+  const openAddModal = () => {
+    setEditingPerson(null);
+    setName('');
+    setRelation('');
+    setAvatarColor('emerald');
+    setFormOpen(true);
+  };
+
+  const openEditModal = (person: Person) => {
+    setEditingPerson(person);
+    setName(person.name);
+    setRelation(person.relation);
+    setAvatarColor(person.avatarColor);
+    setFormOpen(true);
+  };
+
+  const openStatementModal = (person: Person) => {
+    setStatementPerson(person);
+    setStmtMode(periodPreset);
+    setStmtAnchorMonth(anchorMonth);
+    setStmtStartMonth(addMonths(anchorMonth, -2));
+    setStmtEndMonth(anchorMonth);
+    const today = getTodayDateStr();
+    setColDate(today);
+    setColPeriodMonth(periodPreset === 'all_time' ? today.slice(0, 7) : anchorMonth);
+    setColPeriodTouched(false);
+    setColAmount('');
+    setColNote('');
+  };
+
+  const handleSavePerson = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+    setSubmitting(true);
+    try {
+      await savePerson(
+        {
+          name: name.trim().toLocaleUpperCase('tr-TR'),
+          relation: relation.trim().toLocaleUpperCase('tr-TR'),
+          avatarColor,
+        },
+        editingPerson?.id,
+      );
+      setFormOpen(false);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const collectionMonthOptions = useMemo(() => {
+    const set = new Set<string>(getMonthOptions(stmtAnchorMonth));
+    set.add(colDate.slice(0, 7));
+    set.add(colPeriodMonth);
+    return Array.from(set).sort();
+  }, [stmtAnchorMonth, colDate, colPeriodMonth]);
+
+  const normalizedRange = useMemo(() => {
+    const a = /^\d{4}-\d{2}$/.test(stmtStartMonth) ? stmtStartMonth : stmtAnchorMonth;
+    const b = /^\d{4}-\d{2}$/.test(stmtEndMonth) ? stmtEndMonth : stmtAnchorMonth;
+    return a <= b ? { start: a, end: b } : { start: b, end: a };
+  }, [stmtStartMonth, stmtEndMonth, stmtAnchorMonth]);
+
+  const statementPeriodLabel = useMemo(() => {
+    if (stmtMode === 'custom_range') {
+      if (normalizedRange.start === normalizedRange.end) {
+        return formatMonthLabel(normalizedRange.start);
+      }
+      return `${formatMonthLabel(normalizedRange.start)} – ${formatMonthLabel(normalizedRange.end)}`;
+    }
+    return getPeriodSubtitle(stmtMode, stmtAnchorMonth);
+  }, [stmtMode, stmtAnchorMonth, normalizedRange]);
+
+  const statementData = useMemo(() => {
+    if (!statementPerson) {
+      return {
+        expenseRows: [] as PersonStatementExpenseRow[],
+        filteredCollections: [] as typeof collections,
+        periodSpent: 0,
+        periodCollected: 0,
+        periodRemaining: 0,
+        totalRemaining: 0,
+      };
+    }
+
+    const personExpenses = expenses.filter((e) => e.personId === statementPerson.id);
+    const personCollections = collections.filter((c) => c.personId === statementPerson.id);
+
+    const matchesStatementMonth = (monthKey: string) => {
+      if (stmtMode === 'custom_range') {
+        return monthKey >= normalizedRange.start && monthKey <= normalizedRange.end;
+      }
+      return isMonthInPeriod(monthKey, stmtMode, stmtAnchorMonth);
+    };
+
+    const resolvePaymentLabel = (exp: (typeof personExpenses)[number]) => {
+      if (exp.paymentMethod === 'cash') {
+        const acc = exp.accountId ? accountMap.get(exp.accountId) : undefined;
+        return acc ? `Nakit · ${acc.name}` : 'Nakit';
+      }
+      const card = exp.cardId ? cardMap.get(exp.cardId) : undefined;
+      return card ? card.cardLabel : 'Kredi Kartı';
+    };
+
+    const expenseRows: PersonStatementExpenseRow[] = [];
+    for (const exp of personExpenses) {
+      const slices = getExpenseInstallmentSlices(exp);
+      if (stmtMode === 'all_time') {
+        const effectiveTotal = exp.pointsUsed ? exp.statementAmount : exp.amount;
+        expenseRows.push({
+          id: exp.id,
+          date: exp.date,
+          dueMonth: exp.dueMonth,
+          description: exp.description,
+          category: exp.category,
+          paymentLabel: resolvePaymentLabel(exp),
+          installmentLabel: exp.installmentCount > 1 ? `${exp.installmentCount} taksit` : 'Peşin',
+          amount: effectiveTotal,
+        });
+      } else {
+        for (const sl of slices) {
+          if (!matchesStatementMonth(sl.dueMonth)) continue;
+          expenseRows.push({
+            id: `${exp.id}-slice-${sl.sliceIndex}`,
+            date: exp.date,
+            dueMonth: sl.dueMonth,
+            description: exp.description,
+            category: exp.category,
+            paymentLabel: resolvePaymentLabel(exp),
+            installmentLabel:
+              sl.totalSlices > 1 ? `${sl.sliceIndex}/${sl.totalSlices} taksit` : 'Peşin',
+            amount: sl.amount,
+          });
+        }
+      }
+    }
+
+    expenseRows.sort((a, b) => b.date.localeCompare(a.date));
+
+    const filteredCollections = personCollections
+      .filter((c) => matchesStatementMonth(c.periodMonth || c.date.slice(0, 7)))
+      .sort((a, b) => b.date.localeCompare(a.date));
+
+    const periodSpent = Number(expenseRows.reduce((s, r) => s + r.amount, 0).toFixed(2));
+    const periodCollected = Number(filteredCollections.reduce((s, c) => s + c.amount, 0).toFixed(2));
+    const periodRemaining = Number((periodSpent - periodCollected).toFixed(2));
+
+    const totalSpent = personExpenses.reduce(
+      (sum, e) => sum + (e.pointsUsed ? e.statementAmount : e.amount),
+      0,
+    );
+    const totalCollected = personCollections.reduce((sum, c) => sum + c.amount, 0);
+    const totalRemaining = Number(Math.max(0, totalSpent - totalCollected).toFixed(2));
+
+    return {
+      expenseRows,
+      filteredCollections,
+      periodSpent,
+      periodCollected,
+      periodRemaining,
+      totalRemaining,
+    };
+  }, [
+    statementPerson,
+    expenses,
+    collections,
+    stmtMode,
+    stmtAnchorMonth,
+    normalizedRange,
+    accountMap,
+    cardMap,
+  ]);
+
+  const handleAddCollection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!statementPerson) return;
+    const amt = Number(colAmount);
+    if (!amt || amt <= 0) return;
+    setSubmitting(true);
+    try {
+      const targetPeriod = colPeriodMonth || colDate.slice(0, 7);
+      await saveCollection({
+        personId: statementPerson.id,
+        amount: amt,
+        date: colDate,
+        periodMonth: targetPeriod,
+        accountId: colAccountId,
+        note: colNote.trim() || 'Tahsilat',
+      });
+      setColAmount('');
+      setColNote('');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleExportPdf = async () => {
+    if (!statementPerson) return;
+    setExportingPdf(true);
+    try {
+      await exportPersonStatementPdf({
+        person: statementPerson,
+        preset: stmtMode === 'custom_range' ? 'this_month' : stmtMode,
+        anchorMonth: stmtAnchorMonth,
+        periodLabelOverride: statementPeriodLabel,
+        expenseRows: statementData.expenseRows,
+        collections: statementData.filteredCollections,
+        accounts,
+        cards: creditCards,
+        summary: {
+          periodSpent: statementData.periodSpent,
+          periodCollected: statementData.periodCollected,
+          periodRemaining: statementData.periodRemaining,
+          totalRemaining: statementData.totalRemaining,
+        },
+      });
+      pushToast('Kişi ekstresi PDF olarak indirildi.');
+    } catch {
+      pushToast('PDF oluşturulurken bir hata oluştu.', 'error');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const isPeriodFiltered = periodPreset !== 'all_time';
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            Kişiler
+          </h1>
+          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+            Harcamaları, tahsilatları ve dönem bazlı bakiyeleri takip edin
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={openAddModal}
+          className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors whitespace-nowrap shrink-0"
+        >
+          <Plus className="h-4 w-4" />
+          Kişi Ekle
+        </button>
+      </div>
+
+      <PeriodSelector
+        preset={periodPreset}
+        onPresetChange={setPeriodPreset}
+        anchorMonth={anchorMonth}
+        onAnchorMonthChange={setAnchorMonth}
+      />
+
+      {people.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-800 bg-white dark:bg-[#0c1322] p-12 text-center">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/12 text-emerald-500">
+            <Users className="h-6 w-6" />
+          </div>
+          <h2 className="mt-4 text-base font-semibold text-slate-900 dark:text-slate-100">
+            Henüz kişi eklenmedi
+          </h2>
+          <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+            Başkaları adına yaptığınız harcamaları ve geri tahsilatları takip etmek için kişi ekleyin.
+          </p>
+          <button
+            type="button"
+            onClick={openAddModal}
+            className="mt-5 inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors"
+          >
+            <Plus className="h-4 w-4" />
+            İlk Kişiyi Ekle
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {people.map((person) => {
+            const m = personMetricsMap[person.id];
+            const initial = person.name.trim().charAt(0).toLocaleUpperCase('tr-TR') || 'K';
+            const displaySpent = isPeriodFiltered ? m?.periodSpent || 0 : m?.totalSpent || 0;
+            const displayCollected = isPeriodFiltered ? m?.periodCollected || 0 : m?.totalCollected || 0;
+            const displayCount = isPeriodFiltered
+              ? m?.periodTransactionCount || 0
+              : m?.transactionCount || 0;
+
+            return (
+              <div
+                key={person.id}
+                className="rounded-2xl border border-slate-200 dark:border-slate-800/80 bg-white dark:bg-[#0c1322] p-5 flex flex-col justify-between gap-4"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div
+                      className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-sm font-bold ${
+                        AVATAR_STYLES[person.avatarColor]
+                      }`}
+                    >
+                      {initial}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                        {person.name}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                        {person.relation || '—'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Genel Kalan
+                    </div>
+                    <div
+                      className={`text-xs font-bold font-mono-num ${
+                        (m?.remainingReceivable || 0) > 0 ? 'text-amber-500' : 'text-emerald-500'
+                      }`}
+                    >
+                      {formatTRY(m?.remainingReceivable || 0)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="rounded-xl bg-slate-50 dark:bg-[#11192b] px-3.5 py-2.5">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {isPeriodFiltered ? 'Dönem Harcama' : 'Toplam Harcama'}
+                    </div>
+                    <div className="mt-1 text-sm font-bold font-mono-num text-slate-900 dark:text-slate-100">
+                      {formatTRY(displaySpent)}
+                    </div>
+                    <div className="mt-0.5 text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
+                      {displayCount} işlem
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 dark:bg-[#11192b] px-3.5 py-2.5">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {isPeriodFiltered ? 'Dönem Tahsilat' : 'Toplam Tahsilat'}
+                    </div>
+                    <div className="mt-1 text-sm font-bold font-mono-num text-emerald-500">
+                      {formatTRY(displayCollected)}
+                    </div>
+                    {isPeriodFiltered && (
+                      <div
+                        className={`mt-0.5 text-[11px] font-mono-num ${
+                          (m?.periodRemaining || 0) > 0
+                            ? 'text-amber-500'
+                            : (m?.periodRemaining || 0) < 0
+                            ? 'text-emerald-500'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        Dönem Kalan: {formatTRY(m?.periodRemaining || 0)}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openStatementModal(person)}
+                    className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 px-3.5 py-2 text-sm font-semibold text-white transition-colors"
+                  >
+                    <FileText className="h-4 w-4" />
+                    Ekstre
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openEditModal(person)}
+                    aria-label="Kişiyi düzenle"
+                    className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11192b] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  >
+                    <Pencil className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteTarget(person)}
+                    aria-label="Kişiyi sil"
+                    className="flex h-9 w-9 items-center justify-center rounded-xl border border-rose-500/20 bg-rose-500/8 text-rose-500 hover:bg-rose-500/15 transition-colors"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Add / Edit Person Modal */}
+      {formOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1322] p-6 shadow-2xl">
+            <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-800">
+              <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+                {editingPerson ? 'Kişiyi Düzenle' : 'Yeni Kişi Ekle'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setFormOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSavePerson} className="mt-4 space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                  Ad Soyad
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Örn: AHMET YILMAZ"
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                  Yakınlık / Rol (Opsiyonel)
+                </label>
+                <input
+                  type="text"
+                  value={relation}
+                  onChange={(e) => setRelation(e.target.value)}
+                  placeholder="Örn: MÜŞTERİ, PATRON, ARKADAŞ"
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                  Avatar Rengi
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {AVATAR_COLORS.map((c) => (
+                    <button
+                      key={c.value}
+                      type="button"
+                      onClick={() => setAvatarColor(c.value)}
+                      className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors ${
+                        avatarColor === c.value
+                          ? 'border-emerald-500 bg-emerald-500/10 text-emerald-500'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <span className={`h-3 w-3 rounded-full ${c.dot}`} />
+                      {c.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="pt-2 flex justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setFormOpen(false)}
+                  className="rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300"
+                >
+                  İptal
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="rounded-xl bg-emerald-500 hover:bg-emerald-600 px-5 py-2 text-sm font-semibold text-white transition-colors"
+                >
+                  {submitting ? 'Kaydediliyor...' : editingPerson ? 'Güncelle' : 'Kişi Ekle'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Statement & Collections Modal */}
+      {statementPerson && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1322] shadow-2xl">
+            <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+              <div>
+                <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+                  {statementPerson.name} — Ekstre
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {statementPerson.relation || 'Kişi bazlı dönemlik harcama ve tahsilat özeti'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportPdf}
+                  disabled={exportingPdf}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20 px-3.5 py-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400 transition-colors disabled:opacity-50"
+                >
+                  <FileDown className="h-4 w-4" />
+                  {exportingPdf ? 'Hazırlanıyor...' : 'PDF İndir'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatementPerson(null)}
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-6">
+              {/* Statement Period Selector (with custom range support) */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 dark:border-slate-800/80 bg-slate-50 dark:bg-[#11192b] px-4 py-3">
+                <div className="flex items-center gap-2.5">
+                  <Calendar className="h-4 w-4 text-slate-400 shrink-0" />
+                  <select
+                    value={stmtMode}
+                    onChange={(e) => {
+                      const nextMode = e.target.value as StatementPeriodMode;
+                      setStmtMode(nextMode);
+                      if (!colPeriodTouched && nextMode !== 'all_time') {
+                        setColPeriodMonth(
+                          nextMode === 'custom_range' ? stmtEndMonth : stmtAnchorMonth,
+                        );
+                      }
+                    }}
+                    aria-label="Ekstre dönem filtresi"
+                    className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#0c1322] px-3 py-1.5 text-sm font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  >
+                    {STATEMENT_PERIOD_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {stmtMode === 'custom_range' ? (
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs text-slate-500 dark:text-slate-400">Başlangıç:</span>
+                      <input
+                        type="month"
+                        value={stmtStartMonth}
+                        onChange={(e) => {
+                          if (e.target.value) setStmtStartMonth(e.target.value);
+                        }}
+                        aria-label="Başlangıç dönemi"
+                        className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#0c1322] px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100 dark:[color-scheme:dark]"
+                      />
+                    </div>
+                    <span className="text-slate-400 text-xs">–</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs text-slate-500 dark:text-slate-400">Bitiş:</span>
+                      <input
+                        type="month"
+                        value={stmtEndMonth}
+                        onChange={(e) => {
+                          if (e.target.value) {
+                            setStmtEndMonth(e.target.value);
+                            if (!colPeriodTouched) setColPeriodMonth(e.target.value);
+                          }
+                        }}
+                        aria-label="Bitiş dönemi"
+                        className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#0c1322] px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100 dark:[color-scheme:dark]"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const delta = stmtMode === 'this_year' ? -12 : -1;
+                        const nextMonth = addMonths(stmtAnchorMonth, delta);
+                        setStmtAnchorMonth(nextMonth);
+                        if (!colPeriodTouched) setColPeriodMonth(nextMonth);
+                      }}
+                      disabled={stmtMode === 'all_time'}
+                      aria-label="Önceki dönem"
+                      className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#0c1322] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-40"
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                    </button>
+
+                    <span className="min-w-[120px] text-center text-sm font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                      {statementPeriodLabel}
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const delta = stmtMode === 'this_year' ? 12 : 1;
+                        const nextMonth = addMonths(stmtAnchorMonth, delta);
+                        setStmtAnchorMonth(nextMonth);
+                        if (!colPeriodTouched) setColPeriodMonth(nextMonth);
+                      }}
+                      disabled={stmtMode === 'all_time'}
+                      aria-label="Sonraki dönem"
+                      className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#0c1322] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-40"
+                    >
+                      <ChevronRight className="h-4 w-4" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Summary KPIs */}
+              <div
+                className={`grid gap-3 ${
+                  stmtMode === 'all_time' ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2 sm:grid-cols-4'
+                }`}
+              >
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11192b] p-3.5">
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    {stmtMode === 'all_time' ? 'Toplam Harcama' : 'Dönem Harcama'}
+                  </div>
+                  <div className="mt-1 text-base font-bold font-mono-num text-slate-900 dark:text-slate-100">
+                    {formatTRY(statementData.periodSpent)}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-400">
+                    {statementPeriodLabel}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11192b] p-3.5">
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    {stmtMode === 'all_time' ? 'Tahsil Edilen' : 'Dönem Tahsilat'}
+                  </div>
+                  <div className="mt-1 text-base font-bold font-mono-num text-emerald-500">
+                    {formatTRY(statementData.periodCollected)}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-400">
+                    {statementData.filteredCollections.length} tahsilat
+                  </div>
+                </div>
+
+                {stmtMode !== 'all_time' && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11192b] p-3.5">
+                    <div className="text-xs text-slate-500 dark:text-slate-400">Dönem Kalan</div>
+                    <div
+                      className={`mt-1 text-base font-bold font-mono-num ${
+                        statementData.periodRemaining > 0 ? 'text-amber-500' : 'text-emerald-500'
+                      }`}
+                    >
+                      {formatTRY(statementData.periodRemaining)}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-400">Harcama - Tahsilat</div>
+                  </div>
+                )}
+
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11192b] p-3.5">
+                  <div className="text-xs text-slate-500 dark:text-slate-400">Genel Kalan Alacak</div>
+                  <div className="mt-1 text-base font-bold font-mono-num text-amber-500">
+                    {formatTRY(statementData.totalRemaining)}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-400">Tüm zamanlar net</div>
+                </div>
+              </div>
+
+              {/* Add Collection Form */}
+              <form
+                onSubmit={handleAddCollection}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11192b] p-4 space-y-3"
+              >
+                <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Tahsilat Ekle
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Tutar (TL)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      required
+                      value={colAmount}
+                      onChange={(e) => setColAmount(e.target.value)}
+                      placeholder="Örn: 1500"
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1322] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Ödeme Tarihi
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={colDate}
+                      onChange={(e) => {
+                        const nextDate = e.target.value;
+                        setColDate(nextDate);
+                        if (!colPeriodTouched && /^\d{4}-\d{2}/.test(nextDate)) {
+                          setColPeriodMonth(nextDate.slice(0, 7));
+                        }
+                      }}
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1322] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      İlgili Dönem
+                    </label>
+                    <select
+                      value={colPeriodMonth}
+                      onChange={(e) => {
+                        setColPeriodMonth(e.target.value);
+                        setColPeriodTouched(true);
+                      }}
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1322] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                    >
+                      {collectionMonthOptions.map((mKey) => (
+                        <option key={mKey} value={mKey}>
+                          {formatMonthLabel(mKey)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Aktarılacak Hesap
+                    </label>
+                    <select
+                      value={colAccountId}
+                      onChange={(e) => setColAccountId(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1322] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="">Hesaba aktarma (Sadece kaydet)</option>
+                      {accounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name} ({a.type === 'cash' ? 'Kasa' : 'Banka'})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Açıklama (Opsiyonel)
+                    </label>
+                    <input
+                      type="text"
+                      value={colNote}
+                      onChange={(e) => setColNote(e.target.value)}
+                      placeholder="Örn: Kasım dönemi havale"
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1322] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="rounded-xl bg-emerald-500 hover:bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition-colors"
+                  >
+                    Tahsilat Kaydet
+                  </button>
+                </div>
+              </form>
+
+              {/* Collections */}
+              <div>
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+                  Tahsilatlar ({statementData.filteredCollections.length})
+                </h3>
+                {statementData.filteredCollections.length === 0 ? (
+                  <p className="text-sm text-slate-500 dark:text-slate-400 py-3 text-center rounded-xl border border-dashed border-slate-200 dark:border-slate-800">
+                    Bu dönem için tahsilat kaydı bulunmuyor.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {statementData.filteredCollections.map((c) => {
+                      const colPeriod = c.periodMonth || c.date.slice(0, 7);
+                      const acc = c.accountId ? accountMap.get(c.accountId) : undefined;
+                      return (
+                        <div
+                          key={c.id}
+                          className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-3.5 py-2.5 text-sm"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                              {c.note || 'Tahsilat'}
+                            </div>
+                            <div className="text-xs text-slate-500 dark:text-slate-400">
+                              Ödeme: {formatDateTR(c.date)} · Dönem: {formatMonthLabel(colPeriod)}
+                              {acc ? ` · ${acc.name}` : ''}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-3 shrink-0">
+                            <span className="font-bold font-mono-num text-emerald-500">
+                              +{formatTRY(c.amount)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => deleteCollection(c.id)}
+                              className="text-slate-400 hover:text-rose-500"
+                              aria-label="Tahsilatı sil"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Expenses */}
+              <div>
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+                  Kişi Harcamaları ({statementData.expenseRows.length})
+                </h3>
+                {statementData.expenseRows.length === 0 ? (
+                  <p className="text-sm text-slate-500 dark:text-slate-400 py-4 text-center rounded-xl border border-dashed border-slate-200 dark:border-slate-800">
+                    Seçilen dönem için bu kişi adına kayıtlı harcama bulunmuyor.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {statementData.expenseRows.map((row) => (
+                      <div
+                        key={row.id}
+                        className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 text-sm"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                            {row.description}
+                          </div>
+                          <div className="text-xs text-slate-500 dark:text-slate-400">
+                            {formatDateTR(row.date)} · {row.category} · {row.paymentLabel} ·{' '}
+                            {row.installmentLabel} · Dönem: {formatMonthLabel(row.dueMonth)}
+                          </div>
+                        </div>
+                        <span className="font-semibold font-mono-num text-slate-900 dark:text-slate-100 shrink-0">
+                          {formatTRY(row.amount)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Kişiyi Sil"
+        description={`${deleteTarget?.name} kaydını silmek istediğinizden emin misiniz?`}
+        confirmLabel="Sil"
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={async () => {
+          if (deleteTarget) {
+            await deletePerson(deleteTarget.id);
+            setDeleteTarget(null);
+          }
+        }}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,6 @@
+{
+  "name": "FinansTakip",
+  "description": "Kredi kartları, kişiler bazlı alacak-verecek, harcamalar, gelir/gider, hesaplar ve taksitler için kişisel finans yönetim platformu.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
