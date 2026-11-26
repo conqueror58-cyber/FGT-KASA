@@ -47,11 +47,14 @@ service cloud.firestore {
     // --- Entity Validation Blueprints ---
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'monthlyBudgetTarget', 'budgetAlertPercent', 'budgetScope', 'createdAt', 'updatedAt'])
         && data.uid == userId
         && data.uid == request.auth.uid
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
         && data.displayName is string && data.displayName.size() <= 120
+        && (!('monthlyBudgetTarget' in data) || (data.monthlyBudgetTarget is number && data.monthlyBudgetTarget >= 0))
+        && (!('budgetAlertPercent' in data) || (data.budgetAlertPercent is number && data.budgetAlertPercent >= 1 && data.budgetAlertPercent <= 99))
+        && (!('budgetScope' in data) || data.budgetScope in ['personal', 'all'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -87,12 +90,13 @@ service cloud.firestore {
 
     function isValidPerson(data, userId) {
       return data.keys().hasAll(['ownerId', 'name', 'relation', 'avatarColor', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'name', 'relation', 'avatarColor', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'relation', 'avatarColor', 'openingBalance', 'createdAt', 'updatedAt'])
         && data.ownerId == userId
         && data.ownerId == request.auth.uid
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.relation is string && data.relation.size() <= 60
         && data.avatarColor in ['emerald', 'blue', 'pink', 'orange', 'violet', 'teal', 'slate']
+        && (!('openingBalance' in data) || data.openingBalance is number)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -106,7 +110,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'description', 'paymentMethod', 'cardId', 'accountId', 'personId',
           'amount', 'pointsUsed', 'statementAmount', 'category', 'date',
-          'installmentCount', 'dueMonth', 'isPersonal', 'isPaid', 'createdAt', 'updatedAt'
+          'installmentCount', 'dueMonth', 'isPersonal', 'isPaid', 'entryType', 'refundOfExpenseId',
+          'createdAt', 'updatedAt'
         ])
         && data.ownerId == userId
         && data.ownerId == request.auth.uid
@@ -124,6 +129,8 @@ service cloud.firestore {
         && isMonthString(data.dueMonth)
         && data.isPersonal is bool
         && data.isPaid is bool
+        && (!('entryType' in data) || data.entryType in ['expense', 'refund'])
+        && (!('refundOfExpenseId' in data) || isOptionalId(data.refundOfExpenseId))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -210,6 +217,18 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidShoppingItem(data, userId) {
+      return data.keys().hasAll(['ownerId', 'title', 'checked', 'order', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'checked', 'order', 'createdAt', 'updatedAt'])
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.checked is bool
+        && data.order is int && data.order >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- User Root & Subcollections ---
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
@@ -223,7 +242,10 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt']);
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['monthlyBudgetTarget', 'budgetAlertPercent', 'budgetScope', 'updatedAt'])
+        );
       allow delete: if false;
 
       match /accounts/{accountId} {
@@ -273,7 +295,7 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'relation', 'avatarColor', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'relation', 'avatarColor', 'openingBalance', 'updatedAt']);
         allow delete: if isValidId(userId) && isValidId(personId) && isOwner(userId) && existing().ownerId == request.auth.uid;
       }
 
@@ -293,7 +315,8 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'description', 'paymentMethod', 'cardId', 'accountId', 'personId',
               'amount', 'pointsUsed', 'statementAmount', 'category', 'date',
-              'installmentCount', 'dueMonth', 'isPersonal', 'isPaid', 'updatedAt'
+              'installmentCount', 'dueMonth', 'isPersonal', 'isPaid',
+              'entryType', 'refundOfExpenseId', 'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['isPaid', 'updatedAt'])
           );
@@ -384,6 +407,25 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'color', 'updatedAt']);
         allow delete: if isValidId(userId) && isValidId(categoryId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /shoppingItems/{itemId} {
+        allow get: if isValidId(userId) && isValidId(itemId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(itemId) && isOwner(userId)
+          && isValidShoppingItem(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(itemId) && isOwner(userId)
+          && isValidShoppingItem(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['checked', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'checked', 'order', 'updatedAt'])
+          );
+        allow delete: if isValidId(userId) && isValidId(itemId) && isOwner(userId) && existing().ownerId == request.auth.uid;
       }
     }
   }

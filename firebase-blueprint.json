@@ -8,6 +8,9 @@
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "email": { "type": "string", "minLength": 3, "maxLength": 254 },
         "displayName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "monthlyBudgetTarget": { "type": "number" },
+        "budgetAlertPercent": { "type": "number" },
+        "budgetScope": { "type": "string", "enum": ["personal", "all"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -55,6 +58,7 @@
         "name": { "type": "string", "minLength": 1, "maxLength": 80 },
         "relation": { "type": "string", "minLength": 0, "maxLength": 60 },
         "avatarColor": { "type": "string", "enum": ["emerald", "blue", "pink", "orange", "violet", "teal", "slate"] },
+        "openingBalance": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -80,6 +84,8 @@
         "dueMonth": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^\\d{4}-\\d{2}$" },
         "isPersonal": { "type": "boolean" },
         "isPaid": { "type": "boolean" },
+        "entryType": { "type": "string", "enum": ["expense", "refund"] },
+        "refundOfExpenseId": { "type": "string", "minLength": 0, "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -199,6 +205,20 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "name", "type", "color", "createdAt", "updatedAt"]
+    },
+    "ShoppingItem": {
+      "title": "ShoppingItem",
+      "description": "Quick sidebar shopping list item",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "checked": { "type": "boolean" },
+        "order": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "checked", "order", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -241,6 +261,10 @@
     "/users/{userId}/categories/{categoryId}": {
       "schema": { "$ref": "#/entities/Category" },
       "description": "Custom expense and income categories"
+    },
+    "/users/{userId}/shoppingItems/{itemId}": {
+      "schema": { "$ref": "#/entities/ShoppingItem" },
+      "description": "Sidebar shopping list items"
     }
   }
 }

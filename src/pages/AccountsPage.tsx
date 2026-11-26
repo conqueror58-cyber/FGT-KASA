@@ -1,9 +1,21 @@
 import React, { useMemo, useState } from 'react';
-import { Landmark, Pencil, Plus, Trash2, Wallet, X } from 'lucide-react';
+import {
+  ArrowDownLeft,
+  ArrowLeftRight,
+  ArrowUpRight,
+  Landmark,
+  Pencil,
+  Plus,
+  Trash2,
+  Wallet,
+  X,
+} from 'lucide-react';
 import { useFinans } from '../context/FinansContext';
-import { Account, AccountType } from '../types/finance';
-import { formatDateTR, formatTRY } from '../lib/format';
+import { Account, AccountType, Transaction } from '../types/finance';
+import { formatDateTR, formatTRY, getSignedExpenseAmount, getTodayDateStr } from '../lib/format';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+
+type MovementMode = 'income' | 'expense' | 'transfer';
 
 export function AccountsPage() {
   const {
@@ -13,8 +25,13 @@ export function AccountsPage() {
     expenses,
     collections,
     cardPayments,
+    categories,
     saveAccount,
     deleteAccount,
+    saveTransaction,
+    transferBetweenAccounts,
+    deleteTransaction,
+    pushToast,
   } = useFinans();
 
   const [formOpen, setFormOpen] = useState(false);
@@ -24,11 +41,41 @@ export function AccountsPage() {
   const [openingBalance, setOpeningBalance] = useState('0');
   const [submitting, setSubmitting] = useState(false);
 
+  // Movement (Bank / Cash / Transfer) modal state
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [editingTx, setEditingTx] = useState<Transaction | null>(null);
+  const [moveMode, setMoveMode] = useState<MovementMode>('income');
+  const [moveAccountId, setMoveAccountId] = useState('');
+  const [transferToAccountId, setTransferToAccountId] = useState('');
+  const [moveAmount, setMoveAmount] = useState('');
+  const [moveDate, setMoveDate] = useState(getTodayDateStr());
+  const [moveCategory, setMoveCategory] = useState('Diğer');
+  const [moveTitle, setMoveTitle] = useState('');
+
   const [historyAccount, setHistoryAccount] = useState<Account | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Account | null>(null);
+  const [deleteTxTarget, setDeleteTxTarget] = useState<Transaction | null>(null);
 
   const cashAccounts = useMemo(() => accounts.filter((a) => a.type === 'cash'), [accounts]);
   const bankAccounts = useMemo(() => accounts.filter((a) => a.type === 'bank'), [accounts]);
+
+  const incomeCategories = useMemo(() => {
+    const names = categories.filter((c) => c.type === 'income').map((c) => c.name);
+    if (!names.includes('Diğer')) names.push('Diğer');
+    return names;
+  }, [categories]);
+
+  const expenseCategories = useMemo(() => {
+    const names = Array.from(
+      new Set(
+        categories
+          .filter((c) => c.type === 'ledger_expense' || c.type === 'expense')
+          .map((c) => c.name),
+      ),
+    );
+    if (!names.includes('Diğer')) names.push('Diğer');
+    return names;
+  }, [categories]);
 
   const openAddModal = () => {
     setEditingAccount(null);
@@ -44,6 +91,50 @@ export function AccountsPage() {
     setType(acc.type);
     setOpeningBalance(String(acc.openingBalance));
     setFormOpen(true);
+  };
+
+  const openMovementModal = (preselectedAccount?: Account, mode: MovementMode = 'income') => {
+    if (accounts.length === 0) {
+      pushToast('Önce en az bir kasa veya banka hesabı eklemelisiniz.', 'error');
+      return;
+    }
+    const primary = preselectedAccount || accounts[0];
+    const secondary = accounts.find((a) => a.id !== primary.id) || accounts[0];
+    setEditingTx(null);
+    setMoveMode(mode);
+    setMoveAccountId(primary.id);
+    setTransferToAccountId(secondary.id);
+    setMoveAmount('');
+    setMoveDate(getTodayDateStr());
+    setMoveCategory(
+      mode === 'income' ? incomeCategories[0] || 'Diğer' : expenseCategories[0] || 'Diğer',
+    );
+    setMoveTitle('');
+    setMoveOpen(true);
+  };
+
+  const openEditTxModal = (tx: Transaction) => {
+    setEditingTx(tx);
+    setMoveMode(tx.type === 'expense' ? 'expense' : 'income');
+    setMoveAccountId(tx.accountId || accounts[0]?.id || '');
+    setTransferToAccountId('');
+    setMoveAmount(String(tx.amount));
+    setMoveDate(tx.date);
+    setMoveCategory(tx.category || 'Diğer');
+    setMoveTitle(tx.title);
+    setMoveOpen(true);
+  };
+
+  const handleMoveModeChange = (nextMode: MovementMode) => {
+    setMoveMode(nextMode);
+    if (nextMode === 'income') {
+      setMoveCategory(incomeCategories[0] || 'Diğer');
+    } else if (nextMode === 'expense') {
+      setMoveCategory(expenseCategories[0] || 'Diğer');
+    } else if (moveAccountId === transferToAccountId) {
+      const other = accounts.find((a) => a.id !== moveAccountId);
+      if (other) setTransferToAccountId(other.id);
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -66,9 +157,67 @@ export function AccountsPage() {
     }
   };
 
+  const handleSaveMovement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amt = Number(moveAmount);
+    if (!amt || amt <= 0) {
+      pushToast('Lütfen geçerli bir tutar girin.', 'error');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      if (moveMode === 'transfer' && !editingTx) {
+        if (!moveAccountId || !transferToAccountId || moveAccountId === transferToAccountId) {
+          pushToast('Kaynak ve hedef hesap farklı olmalıdır.', 'error');
+          return;
+        }
+        await transferBetweenAccounts({
+          fromAccountId: moveAccountId,
+          toAccountId: transferToAccountId,
+          amount: amt,
+          date: moveDate,
+          note: moveTitle.trim() || undefined,
+        });
+        setMoveOpen(false);
+        return;
+      }
+
+      if (!moveAccountId) {
+        pushToast('Lütfen bir hesap seçin.', 'error');
+        return;
+      }
+
+      const fallbackTitle =
+        moveMode === 'income' ? 'Hesap Para Girişi' : 'Hesap Para Çıkışı';
+
+      await saveTransaction(
+        {
+          type: moveMode === 'expense' ? 'expense' : 'income',
+          title: moveTitle.trim() || fallbackTitle,
+          category: moveCategory.trim() || 'Diğer',
+          amount: amt,
+          date: moveDate,
+          accountId: moveAccountId,
+        },
+        editingTx?.id,
+      );
+      setMoveOpen(false);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const historyItems = useMemo(() => {
     if (!historyAccount) return [];
-    const items: Array<{ id: string; date: string; title: string; subtitle: string; delta: number }> = [];
+    const items: Array<{
+      id: string;
+      date: string;
+      title: string;
+      subtitle: string;
+      delta: number;
+      tx?: Transaction;
+    }> = [];
 
     for (const tx of transactions) {
       if (tx.accountId !== historyAccount.id) continue;
@@ -76,8 +225,9 @@ export function AccountsPage() {
         id: `tx-${tx.id}`,
         date: tx.date,
         title: tx.title,
-        subtitle: tx.category,
+        subtitle: tx.category === 'Transfer' ? 'Hesap Transferi' : tx.category,
         delta: tx.type === 'income' ? tx.amount : -tx.amount,
+        tx,
       });
     }
     for (const col of collections) {
@@ -92,12 +242,13 @@ export function AccountsPage() {
     }
     for (const exp of expenses) {
       if (exp.paymentMethod !== 'cash' || exp.accountId !== historyAccount.id) continue;
+      const isRefund = exp.entryType === 'refund';
       items.push({
         id: `exp-${exp.id}`,
         date: exp.date,
         title: exp.description,
-        subtitle: `Nakit Harcama · ${exp.category}`,
-        delta: -(exp.pointsUsed ? exp.statementAmount : exp.amount),
+        subtitle: `${isRefund ? 'Nakit İade' : 'Nakit Harcama'} · ${exp.category}`,
+        delta: -getSignedExpenseAmount(exp),
       });
     }
     for (const cp of cardPayments) {
@@ -146,6 +297,15 @@ export function AccountsPage() {
           >
             <button
               type="button"
+              onClick={() => openMovementModal(acc, 'income')}
+              title="Hareket Ekle"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700/80 px-2 py-1 text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:border-emerald-500/50 hover:bg-emerald-500/10 transition-colors whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Hareket
+            </button>
+            <button
+              type="button"
               onClick={() => openEditModal(acc)}
               aria-label="Hesabı düzenle"
               className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200 transition-colors"
@@ -189,14 +349,27 @@ export function AccountsPage() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={openAddModal}
-          className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors whitespace-nowrap shrink-0"
-        >
-          <Plus className="h-4 w-4" />
-          Hesap Ekle
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {accounts.length > 0 && (
+            <button
+              type="button"
+              onClick={() => openMovementModal()}
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1322] hover:bg-slate-50 dark:hover:bg-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0"
+            >
+              <ArrowLeftRight className="h-4 w-4 text-emerald-500" />
+              Hareket Ekle
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={openAddModal}
+            className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-4 w-4" />
+            Hesap Ekle
+          </button>
+        </div>
       </div>
 
       {accounts.length === 0 ? (
@@ -348,11 +521,11 @@ export function AccountsPage() {
         </div>
       )}
 
-      {/* Account Movements Modal */}
+      {/* Account Movements History Modal */}
       {historyAccount && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
           <div className="w-full max-w-xl max-h-[85vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1322] shadow-2xl">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-slate-200 dark:border-slate-800">
               <div>
                 <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
                   {historyAccount.name} Hareketleri
@@ -361,13 +534,23 @@ export function AccountsPage() {
                   Güncel bakiye: {formatTRY(accountBalances[historyAccount.id] ?? historyAccount.openingBalance)}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setHistoryAccount(null)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => openMovementModal(historyAccount, 'income')}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors whitespace-nowrap"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Hareket Ekle
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHistoryAccount(null)}
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
             <div className="p-6 overflow-y-auto space-y-2">
               {historyItems.length === 0 ? (
@@ -388,17 +571,260 @@ export function AccountsPage() {
                         {formatDateTR(item.date)} · {item.subtitle}
                       </div>
                     </div>
-                    <span
-                      className={`font-bold font-mono-num shrink-0 ${
-                        item.delta >= 0 ? 'text-emerald-500' : 'text-rose-500'
-                      }`}
-                    >
-                      {formatTRY(item.delta, true)}
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span
+                        className={`font-bold font-mono-num ${
+                          item.delta >= 0 ? 'text-emerald-500' : 'text-rose-500'
+                        }`}
+                      >
+                        {formatTRY(item.delta, true)}
+                      </span>
+                      {item.tx && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openEditTxModal(item.tx!)}
+                            aria-label="Hareketi düzenle"
+                            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTxTarget(item.tx!)}
+                            aria-label="Hareketi sil"
+                            className="rounded-lg p-1 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 ))
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add / Edit Bank or Cash Movement Modal */}
+      {moveOpen && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1322] p-6 shadow-2xl">
+            <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-800">
+              <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+                {editingTx ? 'Hesap Hareketini Düzenle' : 'Banka / Kasa Hareketi Ekle'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setMoveOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveMovement} className="mt-4 space-y-4">
+              {!editingTx && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                    Hareket Türü
+                  </label>
+                  <div
+                    className={`grid gap-2 ${
+                      accounts.length >= 2 ? 'grid-cols-3' : 'grid-cols-2'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleMoveModeChange('income')}
+                      className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 px-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                        moveMode === 'income'
+                          ? 'border-emerald-500 bg-emerald-500/10 text-emerald-500'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <ArrowDownLeft className="h-4 w-4 shrink-0" />
+                      Para Girişi
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMoveModeChange('expense')}
+                      className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 px-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                        moveMode === 'expense'
+                          ? 'border-rose-500 bg-rose-500/10 text-rose-500'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <ArrowUpRight className="h-4 w-4 shrink-0" />
+                      Para Çıkışı
+                    </button>
+                    {accounts.length >= 2 && (
+                      <button
+                        type="button"
+                        onClick={() => handleMoveModeChange('transfer')}
+                        className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 px-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                          moveMode === 'transfer'
+                            ? 'border-blue-500 bg-blue-500/10 text-blue-500'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        <ArrowLeftRight className="h-4 w-4 shrink-0" />
+                        Transfer
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {moveMode === 'transfer' && !editingTx ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                      Çıkış Hesabı (Kaynak)
+                    </label>
+                    <select
+                      value={moveAccountId}
+                      onChange={(e) => setMoveAccountId(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                    >
+                      {accounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          [{a.type === 'cash' ? 'Kasa' : 'Banka'}] {a.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                      Giriş Hesabı (Hedef)
+                    </label>
+                    <select
+                      value={transferToAccountId}
+                      onChange={(e) => setTransferToAccountId(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                    >
+                      {accounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          [{a.type === 'cash' ? 'Kasa' : 'Banka'}] {a.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                    Hesap (Kasa / Banka)
+                  </label>
+                  <select
+                    value={moveAccountId}
+                    onChange={(e) => setMoveAccountId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                  >
+                    {accounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        [{a.type === 'cash' ? 'Kasa' : 'Banka'}] {a.name} (
+                        {formatTRY(accountBalances[a.id] ?? a.openingBalance)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                    Tarih
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={moveDate}
+                    onChange={(e) => setMoveDate(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                    Tutar (TL)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required
+                    value={moveAmount}
+                    onChange={(e) => setMoveAmount(e.target.value)}
+                    placeholder="0,00"
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+
+              {moveMode !== 'transfer' && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                    Kategori
+                  </label>
+                  <select
+                    value={moveCategory}
+                    onChange={(e) => setMoveCategory(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                  >
+                    {(moveMode === 'income' ? incomeCategories : expenseCategories).map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                  Açıklama {moveMode === 'transfer' ? '(Opsiyonel)' : ''}
+                </label>
+                <input
+                  type="text"
+                  required={moveMode !== 'transfer'}
+                  value={moveTitle}
+                  onChange={(e) => setMoveTitle(e.target.value)}
+                  placeholder={
+                    moveMode === 'transfer'
+                      ? 'Örn: ATM nakit çekim, kasadan bankaya'
+                      : moveMode === 'income'
+                      ? 'Örn: Elden tahsilat, banka havale'
+                      : 'Örn: Nakit ödeme, EFT çıkışı'
+                  }
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                />
+              </div>
+
+              <div className="pt-2 flex justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setMoveOpen(false)}
+                  className="rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300"
+                >
+                  İptal
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="rounded-xl bg-emerald-500 hover:bg-emerald-600 px-5 py-2 text-sm font-semibold text-white transition-colors disabled:opacity-50"
+                >
+                  {submitting
+                    ? 'Kaydediliyor...'
+                    : editingTx
+                    ? 'Değişiklikleri Kaydet'
+                    : moveMode === 'transfer'
+                    ? 'Transferi Kaydet'
+                    : 'Hareketi Kaydet'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
@@ -413,6 +839,20 @@ export function AccountsPage() {
           if (deleteTarget) {
             await deleteAccount(deleteTarget.id);
             setDeleteTarget(null);
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteTxTarget)}
+        title="Hesap Hareketini Sil"
+        description={`"${deleteTxTarget?.title}" hareketini silmek istediğinizden emin misiniz?`}
+        confirmLabel="Sil"
+        onCancel={() => setDeleteTxTarget(null)}
+        onConfirm={async () => {
+          if (deleteTxTarget) {
+            await deleteTransaction(deleteTxTarget.id);
+            setDeleteTxTarget(null);
           }
         }}
       />

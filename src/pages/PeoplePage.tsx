@@ -10,6 +10,7 @@ import {
   getExpenseInstallmentSlices,
   getMonthOptions,
   getPeriodSubtitle,
+  getSignedExpenseAmount,
   getTodayDateStr,
   isMonthInPeriod,
 } from '../lib/format';
@@ -72,9 +73,14 @@ export function PeoplePage() {
   const [name, setName] = useState('');
   const [relation, setRelation] = useState('');
   const [avatarColor, setAvatarColor] = useState<AvatarColor>('emerald');
+  const [openingBalance, setOpeningBalance] = useState('0');
   const [submitting, setSubmitting] = useState(false);
 
-  const [statementPerson, setStatementPerson] = useState<Person | null>(null);
+  const [statementPersonId, setStatementPersonId] = useState<string | null>(null);
+  const statementPerson = useMemo(
+    () => (statementPersonId ? people.find((p) => p.id === statementPersonId) ?? null : null),
+    [people, statementPersonId],
+  );
   const [stmtMode, setStmtMode] = useState<StatementPeriodMode>(periodPreset);
   const [stmtAnchorMonth, setStmtAnchorMonth] = useState<string>(anchorMonth);
   const [stmtStartMonth, setStmtStartMonth] = useState<string>(() => addMonths(anchorMonth, -2));
@@ -104,6 +110,7 @@ export function PeoplePage() {
     setName('');
     setRelation('');
     setAvatarColor('emerald');
+    setOpeningBalance('0');
     setFormOpen(true);
   };
 
@@ -112,11 +119,12 @@ export function PeoplePage() {
     setName(person.name);
     setRelation(person.relation);
     setAvatarColor(person.avatarColor);
+    setOpeningBalance(String(person.openingBalance ?? 0));
     setFormOpen(true);
   };
 
   const openStatementModal = (person: Person) => {
-    setStatementPerson(person);
+    setStatementPersonId(person.id);
     setStmtMode(periodPreset);
     setStmtAnchorMonth(anchorMonth);
     setStmtStartMonth(addMonths(anchorMonth, -2));
@@ -134,11 +142,13 @@ export function PeoplePage() {
     if (!name.trim()) return;
     setSubmitting(true);
     try {
+      const parsedOpening = Number(openingBalance);
       await savePerson(
         {
           name: name.trim().toLocaleUpperCase('tr-TR'),
           relation: relation.trim().toLocaleUpperCase('tr-TR'),
           avatarColor,
+          openingBalance: Number.isFinite(parsedOpening) ? parsedOpening : 0,
         },
         editingPerson?.id,
       );
@@ -174,6 +184,7 @@ export function PeoplePage() {
   const statementData = useMemo(() => {
     if (!statementPerson) {
       return {
+        openingBalance: 0,
         expenseRows: [] as PersonStatementExpenseRow[],
         filteredCollections: [] as typeof collections,
         periodSpent: 0,
@@ -183,6 +194,7 @@ export function PeoplePage() {
       };
     }
 
+    const openingBal = Number(statementPerson.openingBalance) || 0;
     const personExpenses = expenses.filter((e) => e.personId === statementPerson.id);
     const personCollections = collections.filter((c) => c.personId === statementPerson.id);
 
@@ -206,7 +218,7 @@ export function PeoplePage() {
     for (const exp of personExpenses) {
       const slices = getExpenseInstallmentSlices(exp);
       if (stmtMode === 'all_time') {
-        const effectiveTotal = exp.pointsUsed ? exp.statementAmount : exp.amount;
+        const effectiveTotal = getSignedExpenseAmount(exp);
         expenseRows.push({
           id: exp.id,
           date: exp.date,
@@ -214,7 +226,12 @@ export function PeoplePage() {
           description: exp.description,
           category: exp.category,
           paymentLabel: resolvePaymentLabel(exp),
-          installmentLabel: exp.installmentCount > 1 ? `${exp.installmentCount} taksit` : 'Peşin',
+          installmentLabel:
+            exp.installmentCount > 1
+              ? `${exp.installmentCount} ${exp.entryType === 'refund' ? 'dönem iade' : 'taksit'}`
+              : exp.entryType === 'refund'
+              ? 'İade'
+              : 'Peşin',
           amount: effectiveTotal,
         });
       } else {
@@ -228,7 +245,11 @@ export function PeoplePage() {
             category: exp.category,
             paymentLabel: resolvePaymentLabel(exp),
             installmentLabel:
-              sl.totalSlices > 1 ? `${sl.sliceIndex}/${sl.totalSlices} taksit` : 'Peşin',
+              sl.totalSlices > 1
+                ? `${sl.sliceIndex}/${sl.totalSlices} ${exp.entryType === 'refund' ? 'iade' : 'taksit'}`
+                : exp.entryType === 'refund'
+                ? 'İade'
+                : 'Peşin',
             amount: sl.amount,
           });
         }
@@ -246,13 +267,14 @@ export function PeoplePage() {
     const periodRemaining = Number((periodSpent - periodCollected).toFixed(2));
 
     const totalSpent = personExpenses.reduce(
-      (sum, e) => sum + (e.pointsUsed ? e.statementAmount : e.amount),
+      (sum, e) => sum + getSignedExpenseAmount(e),
       0,
     );
     const totalCollected = personCollections.reduce((sum, c) => sum + c.amount, 0);
-    const totalRemaining = Number(Math.max(0, totalSpent - totalCollected).toFixed(2));
+    const totalRemaining = Number((openingBal + totalSpent - totalCollected).toFixed(2));
 
     return {
+      openingBalance: Number(openingBal.toFixed(2)),
       expenseRows,
       filteredCollections,
       periodSpent,
@@ -303,6 +325,7 @@ export function PeoplePage() {
         preset: stmtMode === 'custom_range' ? 'this_month' : stmtMode,
         anchorMonth: stmtAnchorMonth,
         periodLabelOverride: statementPeriodLabel,
+        openingBalance: statementData.openingBalance,
         expenseRows: statementData.expenseRows,
         collections: statementData.filteredCollections,
         accounts,
@@ -405,6 +428,9 @@ export function PeoplePage() {
                       <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
                         {person.relation || '—'}
                       </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num truncate">
+                        Açılış bakiyesi {formatTRY(person.openingBalance || 0)}
+                      </div>
                     </div>
                   </div>
                   <div className="text-right shrink-0">
@@ -490,7 +516,7 @@ export function PeoplePage() {
 
       {/* Add / Edit Person Modal */}
       {formOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
           <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1322] p-6 shadow-2xl">
             <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-800">
               <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
@@ -531,6 +557,24 @@ export function PeoplePage() {
                   placeholder="Örn: MÜŞTERİ, PATRON, ARKADAŞ"
                   className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                 />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                  Açılış Bakiyesi (TL)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  value={openingBalance}
+                  onChange={(e) => setOpeningBalance(e.target.value)}
+                  placeholder="0"
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                />
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  Önceki dönemlerden devreden alacak (+) veya fazla tahsilat / borç (-) tutarı.
+                </p>
               </div>
 
               <div>
@@ -593,6 +637,14 @@ export function PeoplePage() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  onClick={() => openEditModal(statementPerson)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#11192b] hover:bg-slate-100 dark:hover:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  Açılış Bakiyesi
+                </button>
+                <button
+                  type="button"
                   onClick={handleExportPdf}
                   disabled={exportingPdf}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20 px-3.5 py-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400 transition-colors disabled:opacity-50"
@@ -602,7 +654,7 @@ export function PeoplePage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setStatementPerson(null)}
+                  onClick={() => setStatementPersonId(null)}
                   className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
                 >
                   <X className="h-4 w-4" />
@@ -753,12 +805,40 @@ export function PeoplePage() {
 
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11192b] p-3.5">
                   <div className="text-xs text-slate-500 dark:text-slate-400">Genel Kalan Alacak</div>
-                  <div className="mt-1 text-base font-bold font-mono-num text-amber-500">
+                  <div
+                    className={`mt-1 text-base font-bold font-mono-num ${
+                      statementData.totalRemaining > 0 ? 'text-amber-500' : 'text-emerald-500'
+                    }`}
+                  >
                     {formatTRY(statementData.totalRemaining)}
                   </div>
-                  <div className="mt-0.5 text-[11px] text-slate-400">Tüm zamanlar net</div>
+                  <div className="mt-0.5 text-[11px] text-slate-400 font-mono-num">
+                    {statementData.openingBalance !== 0
+                      ? `Açılış ${formatTRY(statementData.openingBalance)} dahil`
+                      : 'Tüm zamanlar net'}
+                  </div>
                 </div>
               </div>
+
+              {statementData.openingBalance !== 0 && (
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#11192b]/70 px-4 py-2.5 text-xs">
+                  <div>
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">
+                      Açılış / Devir Bakiyesi
+                    </span>
+                    <span className="ml-2 text-slate-500 dark:text-slate-400">
+                      Genel kalan alacak hesabına otomatik dahil edilir
+                    </span>
+                  </div>
+                  <span
+                    className={`font-bold font-mono-num shrink-0 ${
+                      statementData.openingBalance > 0 ? 'text-amber-500' : 'text-emerald-500'
+                    }`}
+                  >
+                    {formatTRY(statementData.openingBalance)}
+                  </span>
+                </div>
+              )}
 
               {/* Add Collection Form */}
               <form
@@ -921,25 +1001,36 @@ export function PeoplePage() {
                   </p>
                 ) : (
                   <div className="space-y-2">
-                    {statementData.expenseRows.map((row) => (
-                      <div
-                        key={row.id}
-                        className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 text-sm"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
-                            {row.description}
+                    {statementData.expenseRows.map((row) => {
+                      const isRefundRow = row.amount < 0;
+                      return (
+                        <div
+                          key={row.id}
+                          className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-sm ${
+                            isRefundRow
+                              ? 'border-emerald-500/20 bg-emerald-500/5'
+                              : 'border-slate-200 dark:border-slate-800'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                              {row.description}
+                            </div>
+                            <div className="text-xs text-slate-500 dark:text-slate-400">
+                              {formatDateTR(row.date)} · {row.category} · {row.paymentLabel} ·{' '}
+                              {row.installmentLabel} · Dönem: {formatMonthLabel(row.dueMonth)}
+                            </div>
                           </div>
-                          <div className="text-xs text-slate-500 dark:text-slate-400">
-                            {formatDateTR(row.date)} · {row.category} · {row.paymentLabel} ·{' '}
-                            {row.installmentLabel} · Dönem: {formatMonthLabel(row.dueMonth)}
-                          </div>
+                          <span
+                            className={`font-semibold font-mono-num shrink-0 ${
+                              isRefundRow ? 'text-emerald-500' : 'text-slate-900 dark:text-slate-100'
+                            }`}
+                          >
+                            {formatTRY(row.amount)}
+                          </span>
                         </div>
-                        <span className="font-semibold font-mono-num text-slate-900 dark:text-slate-100 shrink-0">
-                          {formatTRY(row.amount)}
-                        </span>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

@@ -1,12 +1,13 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
-  Check,
   CreditCard as CreditCardIcon,
   Download,
-  Info,
+  FileSpreadsheet,
+  FileText,
   Pencil,
   Plus,
   Receipt,
+  RotateCcw,
   Search,
   Split,
   Trash2,
@@ -23,10 +24,19 @@ import {
   formatTRY,
   getCurrentMonthKey,
   getMonthOptions,
+  getSignedExpenseAmount,
   getTodayDateStr,
 } from '../lib/format';
-import { downloadExpensesTemplate, parseExpensesExcel } from '../lib/excel';
+import {
+  downloadExpensesTemplate,
+  exportExpensesToExcel,
+  parseExpensesExcel,
+} from '../lib/excel';
+import { exportExpensesPdf } from '../lib/pdf';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { RefundExpenseModal } from '../components/RefundExpenseModal';
+import { MonthlyCategoryPieChart } from '../components/MonthlyCategoryPieChart';
+import { MonthlyBudgetQuotaCard } from '../components/MonthlyBudgetQuotaCard';
 
 export function ExpensesPage() {
   const {
@@ -39,8 +49,6 @@ export function ExpensesPage() {
     saveExpense,
     saveSplitExpense,
     bulkImportExpenses,
-    toggleExpensePaid,
-    bulkSetExpensesPaid,
     bulkDeleteExpenses,
     deleteExpense,
     pushToast,
@@ -51,7 +59,6 @@ export function ExpensesPage() {
   const [searchText, setSearchText] = useState('');
   const [filterMethod, setFilterMethod] = useState<'all' | 'card' | 'cash'>('all');
   const [filterPersonId, setFilterPersonId] = useState<string>('all');
-  const [filterPaid, setFilterPaid] = useState<'all' | 'unpaid' | 'paid'>('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   // Modal state
@@ -70,16 +77,32 @@ export function ExpensesPage() {
   const [installmentCount, setInstallmentCount] = useState('1');
   const [dueMonth, setDueMonth] = useState(getCurrentMonthKey());
   const [isPersonal, setIsPersonal] = useState(true);
-  const [isPaid, setIsPaid] = useState(false);
   const [isSplit, setIsSplit] = useState(false);
   const [myShareAmount, setMyShareAmount] = useState('');
   const [splitShares, setSplitShares] = useState<Array<{ personId: string; amount: string }>>([
     { personId: '', amount: '' },
   ]);
   const [submitting, setSubmitting] = useState(false);
+  const [descFocused, setDescFocused] = useState(false);
+  const [dueMonthTouched, setDueMonthTouched] = useState(false);
+  const amountInputRef = useRef<HTMLInputElement>(null);
 
   const [deleteTarget, setDeleteTarget] = useState<Expense | null>(null);
   const [bulkDeleteConfirm, setBulkDeleteConfirm] = useState(false);
+  const [refundTarget, setRefundTarget] = useState<Expense | null>(null);
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [chartMonth, setChartMonth] = useState<string>(() => anchorMonth || getCurrentMonthKey());
+
+  const refundedByExpenseId = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const e of expenses) {
+      if (e.entryType === 'refund' && e.refundOfExpenseId) {
+        const amt = e.pointsUsed ? e.statementAmount : e.amount;
+        map[e.refundOfExpenseId] = Number(((map[e.refundOfExpenseId] || 0) + amt).toFixed(2));
+      }
+    }
+    return map;
+  }, [expenses]);
 
   const expenseCategories = useMemo(() => {
     const names = categories
@@ -89,7 +112,13 @@ export function ExpensesPage() {
     return names;
   }, [categories]);
 
-  const monthOptions = useMemo(() => getMonthOptions(anchorMonth), [anchorMonth]);
+  const monthOptions = useMemo(() => {
+    const opts = getMonthOptions(anchorMonth);
+    if (dueMonth && !opts.includes(dueMonth)) {
+      return [...opts, dueMonth].sort();
+    }
+    return opts;
+  }, [anchorMonth, dueMonth]);
 
   const filteredExpenses = useMemo(() => {
     const q = searchText.trim().toLocaleLowerCase('tr-TR');
@@ -99,8 +128,6 @@ export function ExpensesPage() {
       if (filterPersonId !== 'all' && filterPersonId !== 'personal' && e.personId !== filterPersonId) {
         return false;
       }
-      if (filterPaid === 'paid' && !e.isPaid) return false;
-      if (filterPaid === 'unpaid' && e.isPaid) return false;
       if (q) {
         const cardName = creditCards.find((c) => c.id === e.cardId)?.cardLabel || '';
         const personName = people.find((p) => p.id === e.personId)?.name || '';
@@ -109,22 +136,63 @@ export function ExpensesPage() {
       }
       return true;
     });
-  }, [expenses, searchText, filterMethod, filterPersonId, filterPaid, creditCards, people]);
+  }, [expenses, searchText, filterMethod, filterPersonId, creditCards, people]);
+
+  const defaultCardId = useMemo(() => {
+    const k3614 = creditCards.find((c) => {
+      const lbl = c.cardLabel.toLocaleLowerCase('tr-TR').replace(/\s+/g, '');
+      const bank = c.bankName.toLocaleLowerCase('tr-TR').replace(/\s+/g, '');
+      return (
+        lbl.includes('k-3614') ||
+        lbl.includes('k3614') ||
+        bank.includes('k-3614') ||
+        lbl.includes('3614')
+      );
+    });
+    return k3614?.id || creditCards[0]?.id || '';
+  }, [creditCards]);
+
+  const uniquePastExpenses = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Expense[] = [];
+    const sorted = [...expenses]
+      .filter((e) => e.entryType !== 'refund' && e.description.trim().length > 0)
+      .sort((a, b) => b.date.localeCompare(a.date));
+    for (const exp of sorted) {
+      const cleanDesc = exp.description
+        .replace(/\s*\((Benim Payım|Pay)\s*·[^)]*\)\s*$/i, '')
+        .trim();
+      const key = cleanDesc.toLocaleLowerCase('tr-TR');
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      list.push({ ...exp, description: cleanDesc });
+    }
+    return list;
+  }, [expenses]);
+
+  const filteredDescriptionSuggestions = useMemo(() => {
+    const q = description.trim().toLocaleLowerCase('tr-TR');
+    if (!q) return uniquePastExpenses.slice(0, 6);
+    return uniquePastExpenses
+      .filter((e) => e.description.toLocaleLowerCase('tr-TR').includes(q))
+      .slice(0, 8);
+  }, [uniquePastExpenses, description]);
 
   const computeSuggestedDueMonth = (selectedCardId: string, txDate: string) => {
     const baseMonth = txDate.slice(0, 7) || getCurrentMonthKey();
     const card = creditCards.find((c) => c.id === selectedCardId);
-    if (!card) return baseMonth;
+    const cutoff = card?.cutoffDay || 23;
     const day = Number(txDate.slice(8, 10)) || 1;
-    // If expense date is after cutoff day, statement falls into next month's due cycle
-    return day > card.cutoffDay ? addMonths(baseMonth, 2) : addMonths(baseMonth, 1);
+    // 23'üne kadar bulunduğumuz ay, 23'ünden sonra bir sonraki ay
+    return day > cutoff ? addMonths(baseMonth, 1) : baseMonth;
   };
 
   const openAddModal = () => {
     setEditingExpense(null);
     setPaymentMethod('card');
     setDescription('');
-    setCardId(creditCards[0]?.id || '');
+    setDescFocused(false);
+    setCardId(defaultCardId);
     setAccountId(accounts[0]?.id || '');
     setPersonId('');
     setAmount('');
@@ -134,9 +202,9 @@ export function ExpensesPage() {
     const today = getTodayDateStr();
     setDate(today);
     setInstallmentCount('1');
-    setDueMonth(creditCards[0] ? computeSuggestedDueMonth(creditCards[0].id, today) : today.slice(0, 7));
+    setDueMonth(computeSuggestedDueMonth(defaultCardId, today));
+    setDueMonthTouched(false);
     setIsPersonal(true);
-    setIsPaid(false);
     setIsSplit(false);
     setMyShareAmount('');
     setSplitShares([{ personId: people[0]?.id || '', amount: '' }]);
@@ -147,6 +215,7 @@ export function ExpensesPage() {
     setEditingExpense(exp);
     setPaymentMethod(exp.paymentMethod);
     setDescription(exp.description);
+    setDescFocused(false);
     setCardId(exp.cardId);
     setAccountId(exp.accountId);
     setPersonId(exp.personId);
@@ -157,12 +226,44 @@ export function ExpensesPage() {
     setDate(exp.date);
     setInstallmentCount(String(exp.installmentCount));
     setDueMonth(exp.dueMonth);
+    setDueMonthTouched(true);
     setIsPersonal(exp.isPersonal);
-    setIsPaid(exp.isPaid);
     setIsSplit(false);
     setMyShareAmount('');
     setSplitShares([{ personId: '', amount: '' }]);
     setModalOpen(true);
+  };
+
+  const applySuggestion = (sug: Expense) => {
+    setDescription(sug.description);
+    setDescFocused(false);
+    setPaymentMethod(sug.paymentMethod);
+    if (sug.paymentMethod === 'card') {
+      const nextCard =
+        sug.cardId && creditCards.some((c) => c.id === sug.cardId)
+          ? sug.cardId
+          : defaultCardId;
+      setCardId(nextCard);
+      if (!editingExpense && !dueMonthTouched) {
+        setDueMonth(computeSuggestedDueMonth(nextCard, date));
+      }
+    } else if (sug.accountId && accounts.some((a) => a.id === sug.accountId)) {
+      setAccountId(sug.accountId);
+    }
+    if (sug.category && expenseCategories.includes(sug.category)) {
+      setCategory(sug.category);
+    }
+    if (sug.personId && people.some((p) => p.id === sug.personId)) {
+      setPersonId(sug.personId);
+      setIsPersonal(sug.isPersonal);
+    } else {
+      setPersonId('');
+      setIsPersonal(true);
+    }
+    setInstallmentCount(String(Math.max(1, sug.installmentCount || 1)));
+    setTimeout(() => {
+      amountInputRef.current?.focus();
+    }, 0);
   };
 
   const handlePersonChange = (newPersonId: string) => {
@@ -172,8 +273,17 @@ export function ExpensesPage() {
 
   const handleCardChange = (newCardId: string) => {
     setCardId(newCardId);
-    if (newCardId && !editingExpense) {
+    if (!editingExpense && !dueMonthTouched) {
       setDueMonth(computeSuggestedDueMonth(newCardId, date));
+    }
+  };
+
+  const handleDateChange = (nextDate: string) => {
+    setDate(nextDate);
+    if (!editingExpense && !dueMonthTouched && nextDate) {
+      setDueMonth(
+        computeSuggestedDueMonth(paymentMethod === 'card' ? cardId : defaultCardId, nextDate),
+      );
     }
   };
 
@@ -274,7 +384,7 @@ export function ExpensesPage() {
             date,
             installmentCount: Math.min(60, Math.max(1, Math.round(Number(installmentCount) || 1))),
             dueMonth,
-            isPaid,
+            isPaid: editingExpense?.isPaid ?? false,
           },
           myVal,
           validPersonShares,
@@ -304,7 +414,9 @@ export function ExpensesPage() {
           installmentCount: Math.min(60, Math.max(1, Math.round(Number(installmentCount) || 1))),
           dueMonth,
           isPersonal,
-          isPaid,
+          isPaid: editingExpense?.isPaid ?? false,
+          entryType: editingExpense?.entryType ?? 'expense',
+          refundOfExpenseId: editingExpense?.refundOfExpenseId ?? '',
         },
         editingExpense?.id,
       );
@@ -347,6 +459,43 @@ export function ExpensesPage() {
     );
   };
 
+  const hasActiveFilter =
+    Boolean(searchText.trim()) || filterMethod !== 'all' || filterPersonId !== 'all';
+
+  const handleExportExcel = () => {
+    if (filteredExpenses.length === 0) {
+      pushToast('Dışa aktarılacak harcama bulunmuyor.', 'error');
+      return;
+    }
+    exportExpensesToExcel({
+      expenses: filteredExpenses,
+      creditCards,
+      accounts,
+      people,
+    });
+  };
+
+  const handleExportPdf = async () => {
+    if (filteredExpenses.length === 0) {
+      pushToast('Dışa aktarılacak harcama bulunmuyor.', 'error');
+      return;
+    }
+    setExportingPdf(true);
+    try {
+      await exportExpensesPdf({
+        expenses: filteredExpenses,
+        creditCards,
+        accounts,
+        people,
+        filterLabel: hasActiveFilter ? `Filtreli (${filteredExpenses.length} kayıt)` : undefined,
+      });
+    } catch {
+      pushToast('PDF oluşturulurken bir hata oluştu.', 'error');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -361,6 +510,26 @@ export function ExpensesPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            disabled={filteredExpenses.length === 0}
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1322] hover:bg-slate-50 dark:hover:bg-slate-800 px-3.5 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap disabled:opacity-45"
+          >
+            <FileSpreadsheet className="h-4 w-4 text-emerald-500" />
+            Excel&apos;e Aktar
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportPdf}
+            disabled={filteredExpenses.length === 0 || exportingPdf}
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1322] hover:bg-slate-50 dark:hover:bg-slate-800 px-3.5 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap disabled:opacity-45"
+          >
+            <FileText className="h-4 w-4 text-rose-500" />
+            {exportingPdf ? 'Hazırlanıyor...' : 'PDF İndir'}
+          </button>
+
           <button
             type="button"
             onClick={downloadExpensesTemplate}
@@ -397,8 +566,20 @@ export function ExpensesPage() {
         </div>
       </div>
 
+      {/* Monthly Budget Target & Quota Progress */}
+      <MonthlyBudgetQuotaCard monthKey={chartMonth} onMonthChange={setChartMonth} />
+
+      {/* Monthly Category Expense Pie Chart */}
+      <MonthlyCategoryPieChart
+        monthKey={chartMonth}
+        onMonthChange={setChartMonth}
+        defaultScope="all"
+        includeManualLedgerExpenses={false}
+        title="Aylık Harcama Özeti (Kategorilere Göre)"
+      />
+
       {/* Filters */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-2xl border border-slate-200 dark:border-slate-800/80 bg-white dark:bg-[#0c1322] p-3.5">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-2xl border border-slate-200 dark:border-slate-800/80 bg-white dark:bg-[#0c1322] p-3.5">
         <div className="flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2">
           <Search className="h-4 w-4 text-slate-400 shrink-0" />
           <input
@@ -433,16 +614,6 @@ export function ExpensesPage() {
             </option>
           ))}
         </select>
-
-        <select
-          value={filterPaid}
-          onChange={(e) => setFilterPaid(e.target.value as 'all' | 'unpaid' | 'paid')}
-          className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
-        >
-          <option value="all">Tüm Durumlar</option>
-          <option value="unpaid">Ödenmedi</option>
-          <option value="paid">Ödendi</option>
-        </select>
       </div>
 
       {/* Bulk Toolbar */}
@@ -452,26 +623,6 @@ export function ExpensesPage() {
             {selectedIds.length} harcama seçildi
           </span>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={async () => {
-                await bulkSetExpensesPaid(selectedIds, true);
-                setSelectedIds([]);
-              }}
-              className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600"
-            >
-              Ödendi İşaretle
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                await bulkSetExpensesPaid(selectedIds, false);
-                setSelectedIds([]);
-              }}
-              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0c1322] px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
-            >
-              Ödenmedi Yap
-            </button>
             <button
               type="button"
               onClick={() => setBulkDeleteConfirm(true)}
@@ -523,10 +674,7 @@ export function ExpensesPage() {
             <span className="text-xs font-mono-num text-slate-500 dark:text-slate-400">
               Toplam:{' '}
               {formatTRY(
-                filteredExpenses.reduce(
-                  (s, e) => s + (e.pointsUsed ? e.statementAmount : e.amount),
-                  0,
-                ),
+                filteredExpenses.reduce((s, e) => s + getSignedExpenseAmount(e), 0),
               )}
             </span>
           </div>
@@ -537,6 +685,12 @@ export function ExpensesPage() {
               const account = accounts.find((a) => a.id === exp.accountId);
               const person = people.find((p) => p.id === exp.personId);
               const effectiveAmt = exp.pointsUsed ? exp.statementAmount : exp.amount;
+              const isRefund = exp.entryType === 'refund';
+              const refundedTotal = !isRefund ? refundedByExpenseId[exp.id] || 0 : 0;
+              const remainingRefundable = Math.max(
+                0,
+                Number((effectiveAmt - refundedTotal).toFixed(2)),
+              );
 
               return (
                 <div
@@ -551,10 +705,20 @@ export function ExpensesPage() {
                       className="h-4 w-4 rounded border-slate-300 dark:border-slate-700 accent-emerald-500 shrink-0"
                     />
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
                           {exp.description}
                         </span>
+                        {isRefund && (
+                          <span className="text-[11px] text-sky-500 font-semibold whitespace-nowrap">
+                            · İade
+                          </span>
+                        )}
+                        {!isRefund && refundedTotal > 0 && (
+                          <span className="text-[11px] text-amber-500 font-medium whitespace-nowrap">
+                            · İade edildi: {formatTRY(refundedTotal)}
+                          </span>
+                        )}
                         {exp.isPersonal && (
                           <span className="text-[11px] text-emerald-500 font-medium whitespace-nowrap">
                             · Bana ait
@@ -583,18 +747,28 @@ export function ExpensesPage() {
                           <>
                             <span>·</span>
                             <span>
-                              {exp.installmentCount} taksit ({formatMonthLabel(exp.dueMonth)})
+                              {exp.installmentCount} {isRefund ? 'dönem iade' : 'taksit'} ({formatMonthLabel(exp.dueMonth)})
                             </span>
+                          </>
+                        )}
+                        {exp.installmentCount === 1 && isRefund && (
+                          <>
+                            <span>·</span>
+                            <span>Dönem: {formatMonthLabel(exp.dueMonth)}</span>
                           </>
                         )}
                       </div>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-3 shrink-0 ml-auto">
+                  <div className="flex items-center gap-2.5 shrink-0 ml-auto">
                     <div className="text-right">
-                      <div className="text-sm font-bold font-mono-num text-slate-900 dark:text-slate-100">
-                        {formatTRY(effectiveAmt)}
+                      <div
+                        className={`text-sm font-bold font-mono-num ${
+                          isRefund ? 'text-emerald-500' : 'text-slate-900 dark:text-slate-100'
+                        }`}
+                      >
+                        {isRefund ? `-${formatTRY(effectiveAmt)}` : formatTRY(effectiveAmt)}
                       </div>
                       {exp.pointsUsed && (
                         <div className="text-[11px] font-mono-num text-slate-400">
@@ -603,19 +777,18 @@ export function ExpensesPage() {
                       )}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => toggleExpensePaid(exp.id, !exp.isPaid)}
-                      title={exp.isPaid ? 'Ödendi' : 'Ödenmedi'}
-                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
-                        exp.isPaid
-                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500'
-                          : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:border-emerald-500/40'
-                      }`}
-                    >
-                      {exp.isPaid && <Check className="h-3 w-3" />}
-                      {exp.isPaid ? 'Ödendi' : 'Bekliyor'}
-                    </button>
+                    {exp.paymentMethod === 'card' && !isRefund && (
+                      <button
+                        type="button"
+                        onClick={() => setRefundTarget(exp)}
+                        disabled={remainingRefundable <= 0.01}
+                        title={remainingRefundable <= 0.01 ? 'Tamamı iade edildi' : 'İade Et'}
+                        aria-label="İade Et"
+                        className="rounded-lg p-1.5 text-slate-400 hover:bg-emerald-500/10 hover:text-emerald-500 disabled:opacity-35 disabled:pointer-events-none"
+                      >
+                        <RotateCcw className="h-4 w-4" />
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -648,7 +821,11 @@ export function ExpensesPage() {
           <div className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1322] p-6 shadow-2xl">
             <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-800">
               <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-                {editingExpense ? 'Harcamayı Düzenle' : 'Yeni Harcama'}
+                {editingExpense
+                  ? editingExpense.entryType === 'refund'
+                    ? 'İade Kaydını Düzenle'
+                    : 'Harcamayı Düzenle'
+                  : 'Yeni Harcama'}
               </h2>
               <button
                 type="button"
@@ -659,7 +836,8 @@ export function ExpensesPage() {
               </button>
             </div>
 
-            <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+            <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
+              {/* 1. Ödeme Şekli */}
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
                   Ödeme Şekli
@@ -667,8 +845,11 @@ export function ExpensesPage() {
                 <div className="grid grid-cols-2 gap-2.5">
                   <button
                     type="button"
-                    onClick={() => setPaymentMethod('card')}
-                    className={`flex items-center justify-center gap-2 rounded-xl border py-2.5 text-sm font-medium transition-colors ${
+                    onClick={() => {
+                      setPaymentMethod('card');
+                      if (!cardId && defaultCardId) setCardId(defaultCardId);
+                    }}
+                    className={`flex items-center justify-center gap-2 rounded-xl border py-2 text-sm font-medium transition-colors ${
                       paymentMethod === 'card'
                         ? 'border-emerald-500 bg-emerald-500/10 text-emerald-500'
                         : 'border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300'
@@ -680,7 +861,7 @@ export function ExpensesPage() {
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('cash')}
-                    className={`flex items-center justify-center gap-2 rounded-xl border py-2.5 text-sm font-medium transition-colors ${
+                    className={`flex items-center justify-center gap-2 rounded-xl border py-2 text-sm font-medium transition-colors ${
                       paymentMethod === 'cash'
                         ? 'border-emerald-500 bg-emerald-500/10 text-emerald-500'
                         : 'border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300'
@@ -692,21 +873,82 @@ export function ExpensesPage() {
                 </div>
               </div>
 
+              {/* 2. Tarih */}
               <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                  İşlem Tarihi
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={date}
+                  onChange={(e) => handleDateChange(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              {/* 3. Açıklama (Önceki harcamalardan otomatik filtreleme) */}
+              <div className="relative">
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
                   Açıklama
                 </label>
                 <input
                   type="text"
                   required
+                  autoComplete="off"
                   value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Örn: Market alışverişi"
-                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  onFocus={() => setDescFocused(true)}
+                  onBlur={() => setDescFocused(false)}
+                  onChange={(e) => {
+                    setDescription(e.target.value);
+                    setDescFocused(true);
+                  }}
+                  placeholder="Yazmaya başlayın, önceki harcamalar listelenir..."
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                 />
+
+                {descFocused && !editingExpense && filteredDescriptionSuggestions.length > 0 && (
+                  <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-52 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0f172a] shadow-xl divide-y divide-slate-100 dark:divide-slate-800">
+                    {filteredDescriptionSuggestions.map((sug) => {
+                      const sugCard = sug.cardId
+                        ? creditCards.find((c) => c.id === sug.cardId)
+                        : undefined;
+                      const sugPerson = sug.personId
+                        ? people.find((p) => p.id === sug.personId)
+                        : undefined;
+                      return (
+                        <button
+                          key={sug.id}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            applySuggestion(sug);
+                          }}
+                          className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left hover:bg-emerald-500/10 transition-colors"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                              {sug.description}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              {sug.category}
+                              {sugCard ? ` · ${sugCard.cardLabel}` : ''}
+                              {sugPerson ? ` · ${sugPerson.name}` : ''}
+                              {sug.installmentCount > 1 ? ` · ${sug.installmentCount} taksit` : ''}
+                            </div>
+                          </div>
+                          <span className="text-[11px] font-mono-num font-medium text-slate-500 dark:text-slate-400 shrink-0">
+                            {formatTRY(sug.pointsUsed ? sug.statementAmount : sug.amount)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
-              <div className={isSplit ? 'grid grid-cols-1 gap-3' : 'grid grid-cols-2 gap-3'}>
+              {/* 4. Kart - Kategori */}
+              <div className="grid grid-cols-2 gap-3">
                 {paymentMethod === 'card' ? (
                   <div>
                     <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
@@ -715,7 +957,7 @@ export function ExpensesPage() {
                     <select
                       value={cardId}
                       onChange={(e) => handleCardChange(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100"
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
                     >
                       <option value="">Kart seçilmedi</option>
                       {creditCards.map((c) => (
@@ -733,7 +975,7 @@ export function ExpensesPage() {
                     <select
                       value={accountId}
                       onChange={(e) => setAccountId(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100"
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
                     >
                       <option value="">Hesap seçilmedi</option>
                       {accounts.map((a) => (
@@ -745,6 +987,80 @@ export function ExpensesPage() {
                   </div>
                 )}
 
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                    Kategori
+                  </label>
+                  <select
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                  >
+                    {expenseCategories.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* 5. Tutar - Taksit */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                    {isSplit ? 'Toplam Tutar (TL)' : 'Tutar (TL)'}
+                  </label>
+                  <input
+                    ref={amountInputRef}
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required
+                    value={amount}
+                    onChange={(e) => handleTotalAmountChange(e.target.value)}
+                    placeholder="800"
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                    Taksit Sayısı
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="60"
+                    required
+                    value={installmentCount}
+                    onChange={(e) => setInstallmentCount(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+
+              {/* 6. Vade - Kişi */}
+              <div className={isSplit ? 'grid grid-cols-1 gap-3' : 'grid grid-cols-2 gap-3'}>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                    Vade / Dönem
+                  </label>
+                  <select
+                    value={dueMonth}
+                    onChange={(e) => {
+                      setDueMonth(e.target.value);
+                      setDueMonthTouched(true);
+                    }}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                  >
+                    {monthOptions.map((m) => (
+                      <option key={m} value={m}>
+                        {formatMonthLabel(m)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
                 {!isSplit && (
                   <div>
                     <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
@@ -753,7 +1069,7 @@ export function ExpensesPage() {
                     <select
                       value={personId}
                       onChange={(e) => handlePersonChange(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100"
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
                     >
                       <option value="">Kişi seçilmedi</option>
                       {people.map((p) => (
@@ -766,41 +1082,9 @@ export function ExpensesPage() {
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-                    {isSplit ? 'Toplam Tutar (TL)' : 'Tutar (TL)'}
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    required
-                    value={amount}
-                    onChange={(e) => handleTotalAmountChange(e.target.value)}
-                    placeholder="800"
-                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2.5 text-sm font-mono-num text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-                    Kategori
-                  </label>
-                  <select
-                    value={category}
-                    onChange={(e) => setCategory(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100"
-                  >
-                    {expenseCategories.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#11192b]/70 p-3.5 space-y-3">
+              {/* 7. Harcamayı bölüştür */}
+              {editingExpense?.entryType !== 'refund' && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#11192b]/70 p-3 space-y-3">
                 <label className="flex items-center justify-between gap-2 text-sm font-medium text-slate-800 dark:text-slate-100 cursor-pointer">
                   <span className="flex items-center gap-2">
                     <Split className="h-4 w-4 text-emerald-500" />
@@ -927,96 +1211,45 @@ export function ExpensesPage() {
                   </div>
                 )}
               </div>
-
-              <div className="rounded-xl border border-teal-500/35 bg-teal-500/8 p-3 flex items-start gap-2.5 text-xs text-teal-600 dark:text-teal-300">
-                <Info className="h-4 w-4 shrink-0 mt-0.5" />
-                <div>
-                  <div className="font-semibold">Puan kullanımı hakkında</div>
-                  <div className="mt-0.5 opacity-90">
-                    Tutar alanına harcamanın gerçek değerini girin (örn: 300 TL). Eğer puan kullandıysanız ve ekstre tutarı farklıysa aşağıdaki kutuyu işaretleyin.
-                  </div>
-                </div>
-              </div>
-
-              <label className="flex items-center gap-2.5 text-sm text-slate-700 dark:text-slate-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={pointsUsed}
-                  onChange={(e) => {
-                    setPointsUsed(e.target.checked);
-                    if (e.target.checked && !statementAmount) setStatementAmount(amount);
-                  }}
-                  className="h-4 w-4 rounded border-slate-300 dark:border-slate-700 accent-emerald-500"
-                />
-                Puan kullanıldı, ekstre tutarı farklı
-              </label>
-
-              {pointsUsed && (
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-                    Ekstre Tutarı (TL)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    required
-                    value={statementAmount}
-                    onChange={(e) => setStatementAmount(e.target.value)}
-                    placeholder="Örn: 200"
-                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2.5 text-sm font-mono-num text-slate-900 dark:text-slate-100"
-                  />
-                </div>
               )}
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-                    İşlem tarihi
-                  </label>
+              {/* 8. Puan kullanıldı */}
+              <div className="space-y-2">
+                <label className="flex items-center gap-2.5 text-sm text-slate-700 dark:text-slate-200 cursor-pointer">
                   <input
-                    type="date"
-                    required
-                    value={date}
-                    onChange={(e) => setDate(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100"
+                    type="checkbox"
+                    checked={pointsUsed}
+                    onChange={(e) => {
+                      setPointsUsed(e.target.checked);
+                      if (e.target.checked && !statementAmount) setStatementAmount(amount);
+                    }}
+                    className="h-4 w-4 rounded border-slate-300 dark:border-slate-700 accent-emerald-500"
                   />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-                    Taksit Sayısı
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    max="60"
-                    required
-                    value={installmentCount}
-                    onChange={(e) => setInstallmentCount(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2.5 text-sm font-mono-num text-slate-900 dark:text-slate-100"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-                  Vade / Son ödeme dönemi
+                  Puan kullanıldı, ekstre tutarı farklı
                 </label>
-                <select
-                  value={dueMonth}
-                  onChange={(e) => setDueMonth(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100"
-                >
-                  {monthOptions.map((m) => (
-                    <option key={m} value={m}>
-                      {formatMonthLabel(m)}
-                    </option>
-                  ))}
-                </select>
+
+                {pointsUsed && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                      Ekstre Tutarı (TL) — Tutar alanına gerçek değeri, buraya ekstreye yansıyanı girin
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      required
+                      value={statementAmount}
+                      onChange={(e) => setStatementAmount(e.target.value)}
+                      placeholder="Örn: 200"
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                )}
               </div>
 
-              <div className="space-y-2 pt-1">
-                {(!isSplit || editingExpense) && (
+              {/* 9. Bana ait */}
+              {(!isSplit || editingExpense) && (
+                <div className="pt-1">
                   <label className="flex items-start gap-2.5 text-sm text-slate-700 dark:text-slate-200 cursor-pointer">
                     <input
                       type="checkbox"
@@ -1033,18 +1266,8 @@ export function ExpensesPage() {
                       )}
                     </span>
                   </label>
-                )}
-
-                <label className="flex items-center gap-2.5 text-sm text-slate-700 dark:text-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={isPaid}
-                    onChange={(e) => setIsPaid(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 dark:border-slate-700 accent-emerald-500"
-                  />
-                  Ödendi olarak işaretle
-                </label>
-              </div>
+                </div>
+              )}
 
               <button
                 type="submit"
@@ -1070,6 +1293,11 @@ export function ExpensesPage() {
             setDeleteTarget(null);
           }
         }}
+      />
+
+      <RefundExpenseModal
+        expense={refundTarget}
+        onClose={() => setRefundTarget(null)}
       />
 
       <ConfirmDialog

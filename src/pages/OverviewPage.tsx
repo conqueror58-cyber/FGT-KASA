@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useFinans } from '../context/FinansContext';
 import { PeriodSelector } from '../components/PeriodSelector';
+import { MonthlyCategoryPieChart } from '../components/MonthlyCategoryPieChart';
 import {
   addMonths,
   formatCompactTRY,
@@ -63,14 +64,24 @@ export function OverviewPage() {
   const periodIncome = useMemo(
     () =>
       transactions
-        .filter((t) => t.type === 'income' && isDateInPeriod(t.date, periodPreset, anchorMonth))
+        .filter(
+          (t) =>
+            t.type === 'income' &&
+            t.category !== 'Transfer' &&
+            isDateInPeriod(t.date, periodPreset, anchorMonth),
+        )
         .reduce((sum, t) => sum + t.amount, 0),
     [transactions, periodPreset, anchorMonth],
   );
 
   const periodPersonalExpense = useMemo(() => {
     const manualExpenses = transactions
-      .filter((t) => t.type === 'expense' && isDateInPeriod(t.date, periodPreset, anchorMonth))
+      .filter(
+        (t) =>
+          t.type === 'expense' &&
+          t.category !== 'Transfer' &&
+          isDateInPeriod(t.date, periodPreset, anchorMonth),
+      )
       .reduce((sum, t) => sum + t.amount, 0);
 
     const personalSlices = expenses
@@ -117,11 +128,11 @@ export function OverviewPage() {
     const months = Array.from({ length: 6 }, (_, i) => addMonths(anchorMonth, i - 5));
     return months.map((mKey) => {
       const income = transactions
-        .filter((t) => t.type === 'income' && t.date.startsWith(mKey))
+        .filter((t) => t.type === 'income' && t.category !== 'Transfer' && t.date.startsWith(mKey))
         .reduce((s, t) => s + t.amount, 0);
 
       const manualExp = transactions
-        .filter((t) => t.type === 'expense' && t.date.startsWith(mKey))
+        .filter((t) => t.type === 'expense' && t.category !== 'Transfer' && t.date.startsWith(mKey))
         .reduce((s, t) => s + t.amount, 0);
 
       const sliceExp = expenses
@@ -336,9 +347,9 @@ export function OverviewPage() {
                 {/* Month Bar Groups */}
                 <div className="relative z-10 h-full grid grid-cols-6 gap-2 px-2 items-end">
                   {sixMonthData.map((d) => {
-                    const incH = Math.min(100, (d.income / chartMax) * 100);
-                    const expH = Math.min(100, (d.expense / chartMax) * 100);
-                    const colH = Math.min(100, (d.collected / chartMax) * 100);
+                    const incH = Math.min(100, Math.max(0, (d.income / chartMax) * 100));
+                    const expH = Math.min(100, Math.max(0, (d.expense / chartMax) * 100));
+                    const colH = Math.min(100, Math.max(0, (d.collected / chartMax) * 100));
                     const isHovered = hoveredMonth === d.monthKey;
 
                     return (
@@ -463,6 +474,14 @@ export function OverviewPage() {
           </div>
         </div>
       </div>
+
+      {/* Monthly Category Pie Chart */}
+      <MonthlyCategoryPieChart
+        monthKey={anchorMonth}
+        onMonthChange={setAnchorMonth}
+        defaultScope="personal"
+        includeManualLedgerExpenses
+      />
     </div>
   );
 }

@@ -3,10 +3,12 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Database,
-  Download,
+  FileJson,
+  FileSpreadsheet,
   Plus,
   Receipt,
   Settings,
+  Smartphone,
   Sparkles,
   Trash2,
   Upload,
@@ -15,7 +17,10 @@ import {
 import { useFinans } from '../context/FinansContext';
 import { Category, CategoryType } from '../types/finance';
 import { BackupBundle, exportFullBackup, parseFullBackup } from '../lib/excel';
+import { exportJsonBackup, parseJsonBackup } from '../lib/jsonBackup';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { PWAInstallButton } from '../components/PWAInstallButton';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 
 const CATEGORY_COLORS = [
   '#3b82f6',
@@ -40,12 +45,15 @@ export function SettingsPage() {
     cardPayments,
     installments,
     categories,
+    shoppingItems,
+    budgetSettings,
     saveCategory,
     deleteCategory,
     loadStarterCategories,
     restoreBackupBundle,
     pushToast,
   } = useFinans();
+  const { isInstalled } = usePWAInstall();
 
   const [activeTab, setActiveTab] = useState<CategoryType>('expense');
   const [modalOpen, setModalOpen] = useState(false);
@@ -112,12 +120,32 @@ export function SettingsPage() {
     pushToast('Excel yedek dosyası indirildi.');
   };
 
+  const handleDownloadJsonBackup = () => {
+    exportJsonBackup({
+      accounts,
+      creditCards,
+      people,
+      expenses,
+      transactions,
+      collections,
+      cardPayments,
+      installments,
+      categories,
+      shoppingItems,
+      budgetSettings,
+    });
+    pushToast('JSON yedek dosyası indirildi.');
+  };
+
   const handlePickBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    const isJson =
+      file.name.toLocaleLowerCase('tr-TR').endsWith('.json') ||
+      file.type === 'application/json';
     try {
-      const parsed = await parseFullBackup(file);
+      const parsed = isJson ? await parseJsonBackup(file) : await parseFullBackup(file);
       const totalCount =
         parsed.accounts.length +
         parsed.creditCards.length +
@@ -127,15 +155,19 @@ export function SettingsPage() {
         parsed.collections.length +
         parsed.cardPayments.length +
         parsed.installments.length +
-        parsed.categories.length;
+        parsed.categories.length +
+        (parsed.shoppingItems?.length || 0);
 
-      if (totalCount === 0) {
-        pushToast('Seçilen Excel yedeğinde geri yüklenecek kayıt bulunamadı.', 'error');
+      if (totalCount === 0 && !parsed.budgetSettings) {
+        pushToast('Seçilen yedek dosyasında geri yüklenecek kayıt bulunamadı.', 'error');
         return;
       }
       setPendingRestore(parsed);
     } catch {
-      pushToast('Yedek dosyası okunamadı. Geçerli bir FinansTakip .xlsx yedeği seçin.', 'error');
+      pushToast(
+        'Yedek dosyası okunamadı. Geçerli bir FinansTakip .json veya .xlsx yedeği seçin.',
+        'error',
+      );
     }
   };
 
@@ -283,7 +315,7 @@ export function SettingsPage() {
               Yedekleme ve Geri Yükleme
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400 max-w-2xl">
-              Verileriniz bulutta güvenle saklanır. Ekstra güvence için tüm verilerinizi tek bir Excel dosyasına yedekleyebilir, daha sonra aynı veya başka bir hesaba geri yükleyebilirsiniz.
+              Verileriniz bulutta güvenle saklanır. Ekstra güvence için tüm verilerinizi tek bir JSON veya Excel dosyasına yedekleyebilir, daha sonra aynı veya başka bir hesaba geri yükleyebilirsiniz.
             </p>
           </div>
         </div>
@@ -291,28 +323,64 @@ export function SettingsPage() {
         <div className="flex flex-wrap items-center gap-3 pt-1">
           <button
             type="button"
-            onClick={handleDownloadBackup}
-            className="inline-flex items-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors"
+            onClick={handleDownloadJsonBackup}
+            className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors whitespace-nowrap"
           >
-            <Download className="h-4 w-4" />
-            Yedek İndir
+            <FileJson className="h-4 w-4" />
+            JSON Yedek İndir
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDownloadBackup}
+            className="inline-flex items-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors whitespace-nowrap"
+          >
+            <FileSpreadsheet className="h-4 w-4" />
+            Excel Yedek İndir
           </button>
 
           <button
             type="button"
             onClick={() => backupInputRef.current?.click()}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] hover:bg-slate-100 dark:hover:bg-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-700 dark:text-slate-200 transition-colors"
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] hover:bg-slate-100 dark:hover:bg-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap"
           >
             <Upload className="h-4 w-4" />
-            Yedekten Geri Yükle
+            Yedekten Geri Yükle (JSON / Excel)
           </button>
           <input
             ref={backupInputRef}
             type="file"
-            accept=".xlsx,.xls"
+            accept=".json,.xlsx,.xls,application/json"
             onChange={handlePickBackupFile}
             className="hidden"
           />
+        </div>
+      </div>
+
+      {/* Mobile App / PWA Install Card */}
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800/80 bg-white dark:bg-[#0c1322] p-6 space-y-4">
+        <div className="flex items-start gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-500">
+            <Smartphone className="h-4 w-4" />
+          </div>
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Mobil Uygulama (Ana Ekrana Ekle)
+            </h2>
+            <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400 max-w-2xl">
+              FinansTakip&apos;i telefonunuza veya bilgisayarınıza uygulama simgesi olarak ekleyip tarayıcı çubuğu olmadan tam ekran kullanabilirsiniz.
+            </p>
+          </div>
+        </div>
+
+        <div className="pt-1">
+          {isInstalled ? (
+            <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+              FinansTakip cihazınıza uygulama olarak yüklü.
+            </p>
+          ) : (
+            <PWAInstallButton alwaysShowGuide />
+          )}
         </div>
       </div>
 
@@ -397,10 +465,13 @@ export function SettingsPage() {
               Yedekten Geri Yükle
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-400">
-              Excel yedeğinde {pendingRestore.expenses.length} harcama,{' '}
+              Yedek dosyasında {pendingRestore.expenses.length} harcama,{' '}
               {pendingRestore.transactions.length} gelir/gider, {pendingRestore.creditCards.length}{' '}
-              kart, {pendingRestore.people.length} kişi, {pendingRestore.accounts.length} hesap ve{' '}
-              {pendingRestore.installments.length} taksit bulundu.
+              kart, {pendingRestore.people.length} kişi, {pendingRestore.accounts.length} hesap
+              {pendingRestore.shoppingItems
+                ? `, ${pendingRestore.shoppingItems.length} alışveriş ürünü`
+                : ''}{' '}
+              ve {pendingRestore.installments.length} taksit bulundu.
             </p>
             <div className="flex flex-col gap-2 pt-2">
               <button

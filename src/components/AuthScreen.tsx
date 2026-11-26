@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Wallet, ShieldCheck, ArrowRight, Sun, Moon } from 'lucide-react';
 import { useFinans } from '../context/FinansContext';
 import { useTheme } from '../context/ThemeContext';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export function AuthScreen() {
   const { signInWithGoogle } = useFinans();
@@ -28,14 +29,17 @@ export function AuthScreen() {
             FinansTakip
           </span>
         </div>
-        <button
-          type="button"
-          onClick={toggleTheme}
-          aria-label="Tema değiştir"
-          className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1322] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-        >
-          {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-        </button>
+        <div className="flex items-center gap-2.5">
+          <PWAInstallButton compact />
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label="Tema değiştir"
+            className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1322] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+          >
+            {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          </button>
+        </div>
       </header>
 
       <main className="flex-1 flex items-center justify-center p-6">

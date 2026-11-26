@@ -24,6 +24,7 @@ import {
 } from '../lib/format';
 import { downloadTransactionsTemplate, parseTransactionsExcel } from '../lib/excel';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { MonthlyBudgetQuotaCard } from '../components/MonthlyBudgetQuotaCard';
 
 const FALLBACK_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#ef4444'];
 
@@ -90,9 +91,10 @@ export function IncomeExpensePage() {
       map[item.category] = (map[item.category] || 0) + item.amount;
     }
     const entries = Object.entries(map)
+      .filter(([, total]) => total > 0.005)
       .map(([name, total], idx) => ({
         name,
-        total,
+        total: Number(total.toFixed(2)),
         percent: totalExpense > 0 ? Math.round((total / totalExpense) * 100) : 0,
         color: getCategoryColor(name, idx),
       }))
@@ -299,6 +301,9 @@ export function IncomeExpensePage() {
         </div>
       </div>
 
+      {/* Monthly Budget Target & Quota Progress */}
+      <MonthlyBudgetQuotaCard monthKey={anchorMonth} onMonthChange={setAnchorMonth} />
+
       {/* Expense Category Distribution (Image 5) */}
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800/80 bg-white dark:bg-[#0c1322] p-5 space-y-5">
         <div className="flex items-center justify-between">
@@ -456,6 +461,8 @@ export function IncomeExpensePage() {
           <div className="space-y-2">
             {displayedItems.map((item) => {
               const isIncome = item.type === 'income';
+              const isRefundSlice = !isIncome && item.amount < 0;
+              const isPositiveEffect = isIncome || isRefundSlice;
               return (
                 <div
                   key={item.id}
@@ -464,12 +471,12 @@ export function IncomeExpensePage() {
                   <div className="flex items-center gap-3.5 min-w-0">
                     <div
                       className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                        isIncome
+                        isPositiveEffect
                           ? 'bg-emerald-500/12 text-emerald-500'
                           : 'bg-rose-500/12 text-rose-500'
                       }`}
                     >
-                      {isIncome ? (
+                      {isPositiveEffect ? (
                         <ArrowDownLeft className="h-4 w-4" />
                       ) : (
                         <ArrowUpRight className="h-4 w-4" />
@@ -486,8 +493,14 @@ export function IncomeExpensePage() {
                         {item.source === 'expense_slice' && (
                           <>
                             <span>·</span>
-                            <span className="text-slate-400 dark:text-slate-300 font-medium">
-                              Bana ait harcama
+                            <span
+                              className={`font-medium ${
+                                isRefundSlice
+                                  ? 'text-emerald-500'
+                                  : 'text-slate-400 dark:text-slate-300'
+                              }`}
+                            >
+                              {isRefundSlice ? 'İade · Bana ait harcama' : 'Bana ait harcama'}
                             </span>
                           </>
                         )}
@@ -498,10 +511,12 @@ export function IncomeExpensePage() {
                   <div className="flex items-center gap-3 shrink-0 ml-auto">
                     <span
                       className={`text-sm font-bold font-mono-num ${
-                        isIncome ? 'text-emerald-500' : 'text-rose-500'
+                        isPositiveEffect ? 'text-emerald-500' : 'text-rose-500'
                       }`}
                     >
-                      {isIncome ? formatTRY(item.amount, true) : `-${formatTRY(item.amount)}`}
+                      {isPositiveEffect
+                        ? formatTRY(Math.abs(item.amount), true)
+                        : `-${formatTRY(item.amount)}`}
                     </span>
 
                     {item.source === 'expense_slice' ? (

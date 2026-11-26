@@ -14,6 +14,7 @@ import {
   Receipt,
   Search,
   Settings,
+  ShoppingCart,
   Sun,
   TrendingUp,
   Users,
@@ -24,6 +25,7 @@ import { useFinans } from '../context/FinansContext';
 import { useTheme } from '../context/ThemeContext';
 import { PageId } from '../types/finance';
 import { formatDateTR, formatTRY } from '../lib/format';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface NavItem {
   id: PageId;
@@ -39,6 +41,7 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'income-expense', label: 'Gelir / Gider', icon: TrendingUp },
   { id: 'accounts', label: 'Hesaplar', icon: Landmark },
   { id: 'installments', label: 'Taksitler', icon: CalendarClock },
+  { id: 'shopping-list', label: 'Alışveriş Listesi', icon: ShoppingCart },
   { id: 'settings', label: 'Ayarlar', icon: Settings },
 ];
 
@@ -116,74 +119,77 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
     setMobileOpen(false);
   };
 
-  const sidebarContent = (
-    <div className="flex h-full flex-col justify-between">
-      <div>
-        <div className="flex items-center gap-3 px-4 h-16 border-b border-slate-200 dark:border-slate-800/80">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-500 border border-emerald-500/25">
-            <Wallet className="h-5 w-5" />
+  const renderSidebarContent = (isMobile = false) => {
+    const isCollapsed = isMobile ? false : collapsed;
+    return (
+      <div className="flex h-full flex-col justify-between">
+        <div>
+          <div className="flex items-center gap-3 px-4 h-16 border-b border-slate-200 dark:border-slate-800/80">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-500 border border-emerald-500/25">
+              <Wallet className="h-5 w-5" />
+            </div>
+            {!isCollapsed && (
+              <span className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                FinansTakip
+              </span>
+            )}
           </div>
-          {!collapsed && (
-            <span className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap">
-              FinansTakip
-            </span>
-          )}
+
+          <nav className="mt-4 px-2.5 space-y-1" aria-label="Ana menü">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const isActive = activePage === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleSelectPage(item.id)}
+                  title={isCollapsed ? item.label : undefined}
+                  className={`w-full flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                    isActive
+                      ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100 border border-transparent'
+                  }`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  {!isCollapsed && <span className="truncate">{item.label}</span>}
+                </button>
+              );
+            })}
+          </nav>
         </div>
 
-        <nav className="mt-4 px-2.5 space-y-1" aria-label="Ana menü">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const isActive = activePage === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleSelectPage(item.id)}
-                title={collapsed ? item.label : undefined}
-                className={`w-full flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
-                  isActive
-                    ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
-                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100 border border-transparent'
-                }`}
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                {!collapsed && <span className="truncate">{item.label}</span>}
-              </button>
-            );
-          })}
-        </nav>
-      </div>
-
-      <div className="border-t border-slate-200 dark:border-slate-800/80 p-3 space-y-1">
-        {!collapsed && user?.email && (
-          <div className="px-3 py-2 text-xs text-slate-500 dark:text-slate-400 truncate" title={user.email}>
-            {user.email}
-          </div>
-        )}
-        <button
-          type="button"
-          onClick={logout}
-          title={collapsed ? 'Çıkış Yap' : undefined}
-          className="w-full flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-slate-600 dark:text-slate-400 hover:bg-rose-500/10 hover:text-rose-500 transition-colors whitespace-nowrap"
-        >
-          <LogOut className="h-4 w-4 shrink-0" />
-          {!collapsed && <span>Çıkış Yap</span>}
-        </button>
-        <button
-          type="button"
-          onClick={() => setCollapsed((c) => !c)}
-          className="hidden lg:flex w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-800 dark:hover:text-slate-200 transition-colors whitespace-nowrap"
-        >
-          {collapsed ? (
-            <ChevronsRight className="h-4 w-4 shrink-0" />
-          ) : (
-            <ChevronsLeft className="h-4 w-4 shrink-0" />
+        <div className="border-t border-slate-200 dark:border-slate-800/80 p-3 space-y-1">
+          {!isCollapsed && user?.email && (
+            <div className="px-3 py-2 text-xs text-slate-500 dark:text-slate-400 truncate" title={user.email}>
+              {user.email}
+            </div>
           )}
-          {!collapsed && <span>Menüyü daralt</span>}
-        </button>
+          <button
+            type="button"
+            onClick={logout}
+            title={isCollapsed ? 'Çıkış Yap' : undefined}
+            className="w-full flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-slate-600 dark:text-slate-400 hover:bg-rose-500/10 hover:text-rose-500 transition-colors whitespace-nowrap"
+          >
+            <LogOut className="h-4 w-4 shrink-0" />
+            {!isCollapsed && <span>Çıkış Yap</span>}
+          </button>
+          <button
+            type="button"
+            onClick={() => setCollapsed((c) => !c)}
+            className="hidden lg:flex w-full items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-800 dark:hover:text-slate-200 transition-colors whitespace-nowrap"
+          >
+            {isCollapsed ? (
+              <ChevronsRight className="h-4 w-4 shrink-0" />
+            ) : (
+              <ChevronsLeft className="h-4 w-4 shrink-0" />
+            )}
+            {!isCollapsed && <span>Menüyü daralt</span>}
+          </button>
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <div className="min-h-screen flex bg-slate-50 dark:bg-[#070b14] text-slate-900 dark:text-slate-100">
@@ -193,7 +199,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
           collapsed ? 'w-[72px]' : 'w-[244px]'
         }`}
       >
-        <div className="sticky top-0 h-screen">{sidebarContent}</div>
+        <div className="sticky top-0 h-screen">{renderSidebarContent(false)}</div>
       </aside>
 
       {/* Mobile Drawer */}
@@ -203,7 +209,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
             className="fixed inset-0 bg-black/60"
             onClick={() => setMobileOpen(false)}
           />
-          <aside className="relative z-10 w-64 bg-white dark:bg-[#090f1c] border-r border-slate-200 dark:border-slate-800">
+          <aside className="relative z-10 w-64 h-full bg-white dark:bg-[#090f1c] border-r border-slate-200 dark:border-slate-800">
             <button
               type="button"
               onClick={() => setMobileOpen(false)}
@@ -212,7 +218,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
             >
               <X className="h-4 w-4" />
             </button>
-            {sidebarContent}
+            {renderSidebarContent(true)}
           </aside>
         </div>
       )}
@@ -244,7 +250,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
           <div className="flex items-center gap-2.5 shrink-0">
             {/* Search Box */}
             <div className="relative">
-              <div className="flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0c1322] px-3 py-1.5 w-44 sm:w-64 focus-within:ring-2 focus-within:ring-emerald-500/40">
+              <div className="flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0c1322] px-3 py-1.5 w-32 sm:w-56 md:w-64 focus-within:ring-2 focus-within:ring-emerald-500/40">
                 <Search className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                 <input
                   ref={searchInputRef}
@@ -300,6 +306,8 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
                 </div>
               )}
             </div>
+
+            <PWAInstallButton compact />
 
             {/* Theme Toggle */}
             <button

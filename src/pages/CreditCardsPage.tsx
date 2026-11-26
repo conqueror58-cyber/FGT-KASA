@@ -1,18 +1,41 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Calendar,
+  ChevronLeft,
+  ChevronRight,
   CreditCard as CreditCardIcon,
   Eye,
+  FileSpreadsheet,
+  FileText,
   Link2,
   Pencil,
   Plus,
+  RotateCcw,
   Trash2,
   Unlink,
   X,
 } from 'lucide-react';
 import { useFinans } from '../context/FinansContext';
-import { CardColorTheme, CreditCard } from '../types/finance';
-import { formatDateTR, formatTRY, getTodayDateStr } from '../lib/format';
+import { CardColorTheme, CreditCard, Expense } from '../types/finance';
+import {
+  addMonths,
+  formatDateTR,
+  formatMonthLabel,
+  formatTRY,
+  getCurrentMonthKey,
+  getExpenseInstallmentSlices,
+  getTodayDateStr,
+} from '../lib/format';
+import {
+  exportAllCardsMovementsToExcel,
+  exportSingleCardMovementsToExcel,
+} from '../lib/excel';
+import {
+  exportAllCardsMovementsPdf,
+  exportSingleCardMovementsPdf,
+} from '../lib/pdf';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { RefundExpenseModal } from '../components/RefundExpenseModal';
 
 const CARD_GRADIENTS: Record<CardColorTheme, string> = {
   blue: 'from-blue-600 via-blue-700 to-slate-900',
@@ -39,14 +62,19 @@ export function CreditCardsPage() {
     expenses,
     cardPayments,
     accounts,
+    people,
+    anchorMonth,
     saveCreditCard,
     deleteCreditCard,
     linkCardsSharedLimit,
     unlinkCardSharedLimit,
     saveCardPayment,
     deleteCardPayment,
-    toggleExpensePaid,
+    pushToast,
   } = useFinans();
+
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => anchorMonth || getCurrentMonthKey());
+  const [movementsView, setMovementsView] = useState<'period' | 'all'>('period');
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingCard, setEditingCard] = useState<CreditCard | null>(null);
@@ -70,6 +98,120 @@ export function CreditCardsPage() {
   const [payNote, setPayNote] = useState('');
 
   const [deleteTarget, setDeleteTarget] = useState<CreditCard | null>(null);
+  const [refundTarget, setRefundTarget] = useState<Expense | null>(null);
+  const [exportingPdf, setExportingPdf] = useState(false);
+
+  const refundedByExpenseId = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const e of expenses) {
+      if (e.entryType === 'refund' && e.refundOfExpenseId) {
+        const amt = e.pointsUsed ? e.statementAmount : e.amount;
+        map[e.refundOfExpenseId] = Number(((map[e.refundOfExpenseId] || 0) + amt).toFixed(2));
+      }
+    }
+    return map;
+  }, [expenses]);
+
+  const cardPeriodSummaryMap = useMemo(() => {
+    const map: Record<
+      string,
+      {
+        rawUnpaidTotal: number;
+        appliedPayment: number;
+        netDue: number;
+        markedPaidTotal: number;
+        sliceCount: number;
+        slices: Array<{
+          expense: Expense;
+          sliceIndex: number;
+          totalSlices: number;
+          amount: number;
+        }>;
+      }
+    > = {};
+
+    for (const card of creditCards) {
+      const cardExps = expenses.filter(
+        (e) => e.paymentMethod === 'card' && e.cardId === card.id,
+      );
+
+      const unpaidByMonth: Record<string, number> = {};
+      const selectedSlices: Array<{
+        expense: Expense;
+        sliceIndex: number;
+        totalSlices: number;
+        amount: number;
+      }> = [];
+      let rawUnpaidTotal = 0;
+      let markedPaidTotal = 0;
+
+      for (const exp of cardExps) {
+        const slices = getExpenseInstallmentSlices(exp);
+        for (const sl of slices) {
+          if (!exp.isPaid) {
+            unpaidByMonth[sl.dueMonth] = Number(
+              ((unpaidByMonth[sl.dueMonth] || 0) + sl.amount).toFixed(2),
+            );
+          }
+          if (sl.dueMonth === selectedMonth) {
+            selectedSlices.push({
+              expense: exp,
+              sliceIndex: sl.sliceIndex,
+              totalSlices: sl.totalSlices,
+              amount: sl.amount,
+            });
+            if (exp.isPaid) {
+              markedPaidTotal = Number((markedPaidTotal + sl.amount).toFixed(2));
+            } else {
+              rawUnpaidTotal = Number((rawUnpaidTotal + sl.amount).toFixed(2));
+            }
+          }
+        }
+      }
+
+      selectedSlices.sort((a, b) => b.expense.date.localeCompare(a.expense.date));
+
+      const totalCardPaid = cardPayments
+        .filter((cp) => cp.cardId === card.id)
+        .reduce((sum, cp) => sum + cp.amount, 0);
+
+      let remainingPaymentPool = totalCardPaid;
+      let appliedToSelected = 0;
+      const sortedMonths = Object.keys(unpaidByMonth).sort();
+      for (const mKey of sortedMonths) {
+        const monthRaw = unpaidByMonth[mKey] || 0;
+        if (monthRaw > 0 && remainingPaymentPool > 0) {
+          const applied = Math.min(monthRaw, remainingPaymentPool);
+          remainingPaymentPool = Number((remainingPaymentPool - applied).toFixed(2));
+          if (mKey === selectedMonth) {
+            appliedToSelected = Number(applied.toFixed(2));
+          }
+        }
+      }
+
+      const netDue = Number((rawUnpaidTotal - appliedToSelected).toFixed(2));
+
+      map[card.id] = {
+        rawUnpaidTotal,
+        appliedPayment: appliedToSelected,
+        netDue,
+        markedPaidTotal,
+        sliceCount: selectedSlices.length,
+        slices: selectedSlices,
+      };
+    }
+
+    return map;
+  }, [creditCards, expenses, cardPayments, selectedMonth]);
+
+  const totalSelectedPeriodDue = useMemo(
+    () =>
+      Object.values(cardPeriodSummaryMap).reduce(
+        (sum, item) => Number((sum + item.netDue).toFixed(2)),
+        0,
+      ),
+    [cardPeriodSummaryMap],
+  );
 
   const openAddModal = () => {
     setEditingCard(null);
@@ -171,6 +313,119 @@ export function CreditCardsPage() {
     }
   };
 
+  const buildAllCardsExportPayload = () => {
+    const cardSummaryRows = creditCards.map((card) => {
+      const m = cardMetricsMap[card.id];
+      const period = cardPeriodSummaryMap[card.id];
+      return {
+        card,
+        limit: m?.effectiveLimit ?? card.limit,
+        remainingLimit: m?.remainingLimit ?? card.limit,
+        ownUsed: m?.ownUsed ?? 0,
+        periodNetDue: period?.netDue ?? 0,
+        periodSliceCount: period?.sliceCount ?? 0,
+      };
+    });
+    const periodSlices = creditCards.flatMap((card) =>
+      (cardPeriodSummaryMap[card.id]?.slices || []).map((sl) => ({
+        ...sl,
+        card,
+      })),
+    );
+    return { cardSummaryRows, periodSlices };
+  };
+
+  const handleExportAllCardsExcel = () => {
+    if (creditCards.length === 0) {
+      pushToast('Dışa aktarılacak kredi kartı bulunmuyor.', 'error');
+      return;
+    }
+    const { cardSummaryRows, periodSlices } = buildAllCardsExportPayload();
+    exportAllCardsMovementsToExcel({
+      creditCards,
+      selectedMonth,
+      expenses,
+      cardPayments,
+      accounts,
+      people,
+      cardSummaryRows,
+      periodSlices,
+    });
+  };
+
+  const handleExportAllCardsPdf = async () => {
+    if (creditCards.length === 0) {
+      pushToast('Dışa aktarılacak kredi kartı bulunmuyor.', 'error');
+      return;
+    }
+    setExportingPdf(true);
+    try {
+      const { cardSummaryRows, periodSlices } = buildAllCardsExportPayload();
+      await exportAllCardsMovementsPdf({
+        selectedMonth,
+        cardSummaryRows,
+        periodSlices,
+        cardPayments,
+        creditCards,
+        accounts,
+        people,
+      });
+    } catch {
+      pushToast('PDF oluşturulurken bir hata oluştu.', 'error');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const handleExportSingleCardExcel = () => {
+    if (!movementsCard) return;
+    const modalPeriod = cardPeriodSummaryMap[movementsCard.id];
+    exportSingleCardMovementsToExcel({
+      card: movementsCard,
+      selectedMonth,
+      viewMode: movementsView,
+      slices: modalPeriod?.slices || [],
+      cardExpenses: movementsData.cardExpenses,
+      payments: movementsData.payments,
+      accounts,
+      people,
+      periodSummary: {
+        rawUnpaidTotal: modalPeriod?.rawUnpaidTotal ?? 0,
+        appliedPayment: modalPeriod?.appliedPayment ?? 0,
+        netDue: modalPeriod?.netDue ?? 0,
+      },
+      overallUsed: cardMetricsMap[movementsCard.id]?.ownUsed ?? 0,
+    });
+  };
+
+  const handleExportSingleCardPdf = async () => {
+    if (!movementsCard) return;
+    const modalPeriod = cardPeriodSummaryMap[movementsCard.id];
+    setExportingPdf(true);
+    try {
+      await exportSingleCardMovementsPdf({
+        card: movementsCard,
+        selectedMonth,
+        viewMode: movementsView,
+        slices: modalPeriod?.slices || [],
+        cardExpenses: movementsData.cardExpenses,
+        payments: movementsData.payments,
+        accounts,
+        people,
+        periodSummary: {
+          rawUnpaidTotal: modalPeriod?.rawUnpaidTotal ?? 0,
+          appliedPayment: modalPeriod?.appliedPayment ?? 0,
+          netDue: modalPeriod?.netDue ?? 0,
+        },
+        overallUsed: cardMetricsMap[movementsCard.id]?.ownUsed ?? 0,
+      });
+    } catch {
+      pushToast('PDF oluşturulurken bir hata oluştu.', 'error');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -183,15 +438,98 @@ export function CreditCardsPage() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={openAddModal}
-          className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors whitespace-nowrap shrink-0"
-        >
-          <Plus className="h-4 w-4" />
-          Kart Ekle
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {creditCards.length > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={handleExportAllCardsExcel}
+                className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1322] hover:bg-slate-50 dark:hover:bg-slate-800 px-3.5 py-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap"
+              >
+                <FileSpreadsheet className="h-4 w-4 text-emerald-500" />
+                Excel&apos;e Aktar
+              </button>
+
+              <button
+                type="button"
+                onClick={handleExportAllCardsPdf}
+                disabled={exportingPdf}
+                className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1322] hover:bg-slate-50 dark:hover:bg-slate-800 px-3.5 py-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap disabled:opacity-45"
+              >
+                <FileText className="h-4 w-4 text-rose-500" />
+                {exportingPdf ? 'Hazırlanıyor...' : 'PDF İndir'}
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={openAddModal}
+            className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-4 w-4" />
+            Kart Ekle
+          </button>
+        </div>
       </div>
+
+      {/* Period Navigator Bar */}
+      {creditCards.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 dark:border-slate-800/80 bg-white dark:bg-[#0c1322] px-4 py-3">
+          <div className="flex items-center gap-2.5">
+            <Calendar className="h-4 w-4 text-emerald-500 shrink-0" />
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Dönem Borcu Görünümü
+            </span>
+            {selectedMonth !== getCurrentMonthKey() && (
+              <button
+                type="button"
+                onClick={() => setSelectedMonth(getCurrentMonthKey())}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-emerald-500/40 hover:text-emerald-500"
+              >
+                Bu Ay
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-4 ml-auto">
+            <div className="text-right hidden sm:block">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                Toplam Dönem Borcu
+              </div>
+              <div
+                className={`text-sm font-bold font-mono-num ${
+                  totalSelectedPeriodDue > 0 ? 'text-rose-500' : 'text-emerald-500'
+                }`}
+              >
+                {formatTRY(totalSelectedPeriodDue)}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedMonth((prev) => addMonths(prev, -1))}
+                aria-label="Önceki dönem"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <span className="min-w-[116px] text-center text-sm font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                {formatMonthLabel(selectedMonth)}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedMonth((prev) => addMonths(prev, 1))}
+                aria-label="Sonraki dönem"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {creditCards.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-800 bg-white dark:bg-[#0c1322] p-12 text-center">
@@ -217,11 +555,13 @@ export function CreditCardsPage() {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {creditCards.map((card) => {
             const m = cardMetricsMap[card.id];
+            const periodInfo = cardPeriodSummaryMap[card.id];
             const isShared = m && m.sharedWithCards.length > 0;
             const usedVal = isShared ? m.groupUsed : m?.ownUsed || 0;
             const limitVal = m?.effectiveLimit || card.limit;
             const remainingVal = m ? m.remainingLimit : card.limit;
             const usagePct = limitVal > 0 ? Math.min(100, Math.max(0, (usedVal / limitVal) * 100)) : 0;
+            const periodDue = periodInfo?.netDue || 0;
 
             return (
               <div
@@ -352,13 +692,57 @@ export function CreditCardsPage() {
                       Son Ödeme: <strong className="text-slate-700 dark:text-slate-200">{card.dueDay}. gün</strong>
                     </span>
                   </div>
+
+                  {/* Period Debt Box */}
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11192b] px-3.5 py-2.5 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedMonth((prev) => addMonths(prev, -1))}
+                        aria-label="Önceki dönem borcu"
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1322] text-slate-500 hover:text-emerald-500"
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                      </button>
+                      <div className="min-w-0 px-1">
+                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                          {formatMonthLabel(selectedMonth)} Dönem Borcu
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {periodInfo?.sliceCount || 0} işlem
+                          {(periodInfo?.appliedPayment || 0) > 0
+                            ? ` · Ödenen: ${formatTRY(periodInfo.appliedPayment)}`
+                            : ''}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedMonth((prev) => addMonths(prev, 1))}
+                        aria-label="Sonraki dönem borcu"
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1322] text-slate-500 hover:text-emerald-500"
+                      >
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    <div
+                      className={`text-base font-bold font-mono-num shrink-0 ${
+                        periodDue > 0 ? 'text-rose-500' : 'text-emerald-500'
+                      }`}
+                    >
+                      {formatTRY(periodDue)}
+                    </div>
+                  </div>
                 </div>
 
                 {/* Actions */}
                 <div className="flex items-center gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => setMovementsCard(card)}
+                    onClick={() => {
+                      setMovementsView('period');
+                      setMovementsCard(card);
+                    }}
                     className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors"
                   >
                     <Eye className="h-4 w-4" />
@@ -621,7 +1005,7 @@ export function CreditCardsPage() {
       {movementsCard && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
           <div className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1322] shadow-2xl">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-slate-200 dark:border-slate-800">
               <div>
                 <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
                   {movementsCard.bankName} · {movementsCard.cardLabel} Hareketleri
@@ -630,13 +1014,34 @@ export function CreditCardsPage() {
                   Güncel Kullanılan: {formatTRY(cardMetricsMap[movementsCard.id]?.ownUsed || 0)}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setMovementsCard(null)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={handleExportSingleCardExcel}
+                  title="Excel'e Aktar"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#11192b] hover:bg-slate-50 dark:hover:bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-500" />
+                  Excel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportSingleCardPdf}
+                  disabled={exportingPdf}
+                  title="PDF İndir"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#11192b] hover:bg-slate-50 dark:hover:bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap disabled:opacity-45"
+                >
+                  <FileText className="h-3.5 w-3.5 text-rose-500" />
+                  {exportingPdf ? 'Hazırlanıyor...' : 'PDF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMovementsCard(null)}
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
 
             <div className="p-6 overflow-y-auto space-y-6">
@@ -697,95 +1102,305 @@ export function CreditCardsPage() {
                 </div>
               </form>
 
-              {/* Payments List */}
-              {movementsData.payments.length > 0 && (
-                <div>
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
-                    Yapılan Kart Ödemeleri
-                  </h3>
-                  <div className="space-y-2">
-                    {movementsData.payments.map((p) => (
-                      <div
-                        key={p.id}
-                        className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-3.5 py-2.5 text-sm"
-                      >
-                        <div>
-                          <div className="font-medium text-slate-900 dark:text-slate-100">
-                            {p.note || 'Kart Ödemesi'}
-                          </div>
-                          <div className="text-xs text-slate-500 dark:text-slate-400">
-                            {formatDateTR(p.date)}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-3">
-                          <span className="font-bold font-mono-num text-emerald-500">
-                            -{formatTRY(p.amount)}
+              {/* Period Filter & View Tabs inside Hareketler Modal */}
+              {(() => {
+                const modalPeriod = cardPeriodSummaryMap[movementsCard.id];
+                const modalSlices = modalPeriod?.slices || [];
+                const modalPeriodDue = modalPeriod?.netDue || 0;
+
+                const periodPayments = movementsData.payments.filter(
+                  (p) => p.date.slice(0, 7) === selectedMonth,
+                );
+
+                const periodItems = [
+                  ...modalSlices.map((sl) => ({
+                    kind: 'slice' as const,
+                    date: sl.expense.date,
+                    slice: sl,
+                  })),
+                  ...periodPayments.map((p) => ({
+                    kind: 'payment' as const,
+                    date: p.date,
+                    payment: p,
+                  })),
+                ].sort((a, b) => {
+                  const dateCmp = b.date.localeCompare(a.date);
+                  if (dateCmp !== 0) return dateCmp;
+                  if (a.kind !== b.kind) return a.kind === 'payment' ? -1 : 1;
+                  return 0;
+                });
+
+                const allItems = [
+                  ...movementsData.cardExpenses.map((exp) => ({
+                    kind: 'expense' as const,
+                    date: exp.date,
+                    expense: exp,
+                  })),
+                  ...movementsData.payments.map((p) => ({
+                    kind: 'payment' as const,
+                    date: p.date,
+                    payment: p,
+                  })),
+                ].sort((a, b) => {
+                  const dateCmp = b.date.localeCompare(a.date);
+                  if (dateCmp !== 0) return dateCmp;
+                  if (a.kind !== b.kind) return a.kind === 'payment' ? -1 : 1;
+                  return 0;
+                });
+
+                const renderPaymentRow = (p: (typeof movementsData.payments)[number], keyPrefix: string) => {
+                  const paidFromAcc = p.accountId ? accounts.find((a) => a.id === p.accountId) : null;
+                  return (
+                    <div
+                      key={`${keyPrefix}-pay-${p.id}`}
+                      className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-3.5 py-2.5 text-sm"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 font-medium text-slate-900 dark:text-slate-100 truncate">
+                          <span className="truncate">{p.note || 'Kart Borç Ödemesi'}</span>
+                          <span className="text-[11px] font-semibold text-emerald-500 shrink-0">
+                            · Ödeme
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => deleteCardPayment(p.id)}
-                            className="text-slate-400 hover:text-rose-500"
-                            aria-label="Ödemeyi sil"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">
+                          {formatDateTR(p.date)}
+                          {paidFromAcc ? ` · ${paidFromAcc.name}` : ''}
                         </div>
                       </div>
-                    ))}
-                  </div>
-                </div>
-              )}
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <span className="font-bold font-mono-num text-emerald-500">
+                          -{formatTRY(p.amount)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => deleteCardPayment(p.id)}
+                          className="rounded-lg p-1 text-slate-400 hover:text-rose-500"
+                          aria-label="Ödemeyi sil"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                };
 
-              {/* Expenses List */}
-              <div>
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
-                  Kart Harcamaları ({movementsData.cardExpenses.length})
-                </h3>
-                {movementsData.cardExpenses.length === 0 ? (
-                  <p className="text-sm text-slate-500 dark:text-slate-400 py-4 text-center">
-                    Bu karta ait harcama bulunmuyor.
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    {movementsData.cardExpenses.map((exp) => (
-                      <div
-                        key={exp.id}
-                        className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 text-sm"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
-                            {exp.description}
-                          </div>
-                          <div className="text-xs text-slate-500 dark:text-slate-400">
-                            {formatDateTR(exp.date)} · {exp.category}
-                            {exp.installmentCount > 1 ? ` · ${exp.installmentCount} taksit` : ''}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-3 shrink-0">
-                          <span className="font-semibold font-mono-num text-slate-900 dark:text-slate-100">
-                            {formatTRY(exp.pointsUsed ? exp.statementAmount : exp.amount)}
+                return (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11192b] px-3.5 py-2.5">
+                      <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1322] p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setMovementsView('period')}
+                          className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                            movementsView === 'period'
+                              ? 'bg-emerald-500 text-white'
+                              : 'text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          Dönem ({periodItems.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMovementsView('all')}
+                          className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                            movementsView === 'all'
+                              ? 'bg-emerald-500 text-white'
+                              : 'text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          Tümü ({allItems.length})
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-3 ml-auto">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedMonth((prev) => addMonths(prev, -1))}
+                            aria-label="Önceki dönem"
+                            className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1322] text-slate-600 dark:text-slate-300 hover:text-emerald-500"
+                          >
+                            <ChevronLeft className="h-3.5 w-3.5" />
+                          </button>
+                          <span className="min-w-[104px] text-center text-xs font-semibold text-slate-900 dark:text-slate-100">
+                            {formatMonthLabel(selectedMonth)}
                           </span>
                           <button
                             type="button"
-                            onClick={() => toggleExpensePaid(exp.id, !exp.isPaid)}
-                            className={`rounded-lg px-2.5 py-1 text-xs font-medium border transition-colors ${
-                              exp.isPaid
-                                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500'
-                                : 'border-amber-500/30 bg-amber-500/10 text-amber-500'
+                            onClick={() => setSelectedMonth((prev) => addMonths(prev, 1))}
+                            aria-label="Sonraki dönem"
+                            className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1322] text-slate-600 dark:text-slate-300 hover:text-emerald-500"
+                          >
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+
+                        <div className="text-right border-l border-slate-200 dark:border-slate-700 pl-3">
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                            Dönem Borcu
+                          </div>
+                          <div
+                            className={`text-xs font-bold font-mono-num ${
+                              modalPeriodDue > 0 ? 'text-rose-500' : 'text-emerald-500'
                             }`}
                           >
-                            {exp.isPaid ? 'Ödendi' : 'Ödenmedi'}
-                          </button>
+                            {formatTRY(modalPeriodDue)}
+                          </div>
                         </div>
                       </div>
-                    ))}
+                    </div>
+
+                    {movementsView === 'period' ? (
+                      periodItems.length === 0 ? (
+                        <p className="text-sm text-slate-500 dark:text-slate-400 py-4 text-center rounded-xl border border-dashed border-slate-200 dark:border-slate-800">
+                          {formatMonthLabel(selectedMonth)} dönemine ait kart hareketi bulunmuyor.
+                        </p>
+                      ) : (
+                        <div className="space-y-2">
+                          {periodItems.map((item) => {
+                            if (item.kind === 'payment') {
+                              return renderPaymentRow(item.payment, 'period');
+                            }
+                            const sl = item.slice;
+                            const exp = sl.expense;
+                            const isRefund = exp.entryType === 'refund';
+                            return (
+                              <div
+                                key={`${exp.id}-sl-${sl.sliceIndex}`}
+                                className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-sm ${
+                                  isRefund
+                                    ? 'border-emerald-500/20 bg-emerald-500/5'
+                                    : 'border-slate-200 dark:border-slate-800'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2 font-medium text-slate-900 dark:text-slate-100 truncate">
+                                    <span className="truncate">{exp.description}</span>
+                                    {isRefund && (
+                                      <span className="text-[11px] font-semibold text-sky-500 shrink-0">
+                                        · İade
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                                    {formatDateTR(exp.date)} · {exp.category}
+                                    {sl.totalSlices > 1
+                                      ? ` · ${sl.sliceIndex}/${sl.totalSlices} ${isRefund ? 'iade' : 'taksit'}`
+                                      : isRefund
+                                      ? ' · İade'
+                                      : ' · Peşin'}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2.5 shrink-0">
+                                  <span
+                                    className={`font-semibold font-mono-num ${
+                                      isRefund ? 'text-emerald-500' : 'text-slate-900 dark:text-slate-100'
+                                    }`}
+                                  >
+                                    {formatTRY(sl.amount)}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )
+                    ) : (
+                      <div>
+                        {allItems.length === 0 ? (
+                          <p className="text-sm text-slate-500 dark:text-slate-400 py-4 text-center">
+                            Bu karta ait hareket bulunmuyor.
+                          </p>
+                        ) : (
+                          <div className="space-y-2">
+                            {allItems.map((item) => {
+                              if (item.kind === 'payment') {
+                                return renderPaymentRow(item.payment, 'all');
+                              }
+                              const exp = item.expense;
+                              const effectiveAmt = exp.pointsUsed ? exp.statementAmount : exp.amount;
+                              const isRefund = exp.entryType === 'refund';
+                              const refundedTotal = !isRefund ? refundedByExpenseId[exp.id] || 0 : 0;
+                              const remainingRefundable = Math.max(
+                                0,
+                                Number((effectiveAmt - refundedTotal).toFixed(2)),
+                              );
+                              return (
+                                <div
+                                  key={exp.id}
+                                  className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-sm ${
+                                    isRefund
+                                      ? 'border-emerald-500/20 bg-emerald-500/5'
+                                      : 'border-slate-200 dark:border-slate-800'
+                                  }`}
+                                >
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-2 font-medium text-slate-900 dark:text-slate-100 truncate">
+                                      <span className="truncate">{exp.description}</span>
+                                      {isRefund && (
+                                        <span className="text-[11px] font-semibold text-sky-500 shrink-0">
+                                          · İade
+                                        </span>
+                                      )}
+                                      {!isRefund && refundedTotal > 0 && (
+                                        <span className="text-[11px] font-medium text-amber-500 shrink-0">
+                                          · İade: {formatTRY(refundedTotal)}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-xs text-slate-500 dark:text-slate-400">
+                                      {formatDateTR(exp.date)} · {exp.category}
+                                      {exp.installmentCount > 1
+                                        ? ` · ${exp.installmentCount} ${isRefund ? 'dönem iade' : 'taksit'} (${formatMonthLabel(exp.dueMonth)})`
+                                        : isRefund
+                                        ? ` · Dönem: ${formatMonthLabel(exp.dueMonth)}`
+                                        : ''}
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-2.5 shrink-0">
+                                    <span
+                                      className={`font-semibold font-mono-num ${
+                                        isRefund ? 'text-emerald-500' : 'text-slate-900 dark:text-slate-100'
+                                      }`}
+                                    >
+                                      {isRefund ? `-${formatTRY(effectiveAmt)}` : formatTRY(effectiveAmt)}
+                                    </span>
+                                    {!isRefund && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setRefundTarget(exp)}
+                                        disabled={remainingRefundable <= 0.01}
+                                        title={
+                                          remainingRefundable <= 0.01
+                                            ? 'Tamamı iade edildi'
+                                            : 'İade Et'
+                                        }
+                                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-emerald-500/40 hover:text-emerald-500 disabled:opacity-35 disabled:pointer-events-none"
+                                      >
+                                        <RotateCcw className="h-3 w-3" />
+                                        İade
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
+                );
+              })()}
             </div>
           </div>
         </div>
       )}
+
+      <RefundExpenseModal
+        expense={refundTarget}
+        onClose={() => setRefundTarget(null)}
+      />
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}

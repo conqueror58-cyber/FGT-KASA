@@ -2,8 +2,16 @@ export type AccountType = 'cash' | 'bank';
 export type CardColorTheme = 'blue' | 'red' | 'slate' | 'emerald' | 'amber' | 'violet';
 export type AvatarColor = 'emerald' | 'blue' | 'pink' | 'orange' | 'violet' | 'teal' | 'slate';
 export type PaymentMethod = 'card' | 'cash';
+export type ExpenseEntryType = 'expense' | 'refund';
 export type TransactionType = 'income' | 'expense';
 export type CategoryType = 'expense' | 'income' | 'ledger_expense';
+export type BudgetScope = 'personal' | 'all';
+
+export interface MonthlyBudgetSettings {
+  monthlyBudgetTarget: number;
+  budgetAlertPercent: number;
+  budgetScope: BudgetScope;
+}
 
 export type PageId =
   | 'overview'
@@ -13,6 +21,7 @@ export type PageId =
   | 'income-expense'
   | 'accounts'
   | 'installments'
+  | 'shopping-list'
   | 'settings';
 
 export type PeriodPreset = 'this_month' | 'last_month' | 'last_3_months' | 'this_year' | 'all_time';
@@ -27,6 +36,7 @@ export const BLUEPRINT_LIMITS = {
   relationMax: 60,
   descriptionMax: 160,
   categoryMax: 60,
+  shoppingItemTitleMax: 120,
   noteMax: 160,
   installmentTitleMax: 100,
   installmentSubtitleMax: 100,
@@ -68,6 +78,7 @@ export interface Person {
   name: string;
   relation: string;
   avatarColor: AvatarColor;
+  openingBalance?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -89,6 +100,8 @@ export interface Expense {
   dueMonth: string;
   isPersonal: boolean;
   isPaid: boolean;
+  entryType?: ExpenseEntryType;
+  refundOfExpenseId?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -157,6 +170,16 @@ export interface Category {
   updatedAt?: unknown;
 }
 
+export interface ShoppingItem {
+  id: string;
+  ownerId: string;
+  title: string;
+  checked: boolean;
+  order: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface ComputedCardMetrics {
   card: CreditCard;
   effectiveLimit: number;
@@ -170,6 +193,7 @@ export interface ComputedCardMetrics {
 
 export interface ComputedPersonMetrics {
   person: Person;
+  openingBalance: number;
   totalSpent: number;
   totalCollected: number;
   remainingReceivable: number;

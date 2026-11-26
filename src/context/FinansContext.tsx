@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   User,
   onAuthStateChanged,
@@ -21,6 +21,7 @@ import {
 import {
   Account,
   BLUEPRINT_LIMITS,
+  BudgetScope,
   CardPayment,
   Category,
   CategoryType,
@@ -31,9 +32,11 @@ import {
   Expense,
   InstallmentPlan,
   LedgerDisplayItem,
+  MonthlyBudgetSettings,
   PageId,
   PeriodPreset,
   Person,
+  ShoppingItem,
   Transaction,
   UpcomingPaymentItem,
 } from '../types/finance';
@@ -49,10 +52,13 @@ import {
   addMonths,
   addMonthsToDate,
   daysBetweenToday,
+  formatMonthLabel,
+  formatTRY,
   generateDocId,
   getCurrentMonthKey,
   getExpenseInstallmentSlices,
   getNextDayOccurrence,
+  getSignedExpenseAmount,
   getTodayDateStr,
   isDateInPeriod,
   isMonthInPeriod,
@@ -116,6 +122,9 @@ interface FinansContextValue {
   pushToast: (text: string, variant?: ToastMessage['variant']) => void;
   dismissToast: (id: string) => void;
 
+  budgetSettings: MonthlyBudgetSettings;
+  saveBudgetSettings: (settings: MonthlyBudgetSettings) => Promise<void>;
+
   signInWithGoogle: () => Promise<void>;
   logout: () => Promise<void>;
 
@@ -137,6 +146,16 @@ interface FinansContextValue {
     personShares: Array<{ personId: string; amount: number }>,
     replaceExpenseId?: string,
   ) => Promise<void>;
+  saveRefundExpense: (
+    originalExpense: Expense,
+    refundData: {
+      amount: number;
+      date: string;
+      dueMonth: string;
+      installmentCount: number;
+      description: string;
+    },
+  ) => Promise<void>;
   bulkImportExpenses: (items: Omit<Expense, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>[]) => Promise<void>;
   toggleExpensePaid: (id: string, isPaid: boolean) => Promise<void>;
   bulkSetExpensesPaid: (ids: string[], isPaid: boolean) => Promise<void>;
@@ -144,6 +163,13 @@ interface FinansContextValue {
   deleteExpense: (id: string) => Promise<void>;
 
   saveTransaction: (data: Omit<Transaction, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>, existingId?: string) => Promise<void>;
+  transferBetweenAccounts: (params: {
+    fromAccountId: string;
+    toAccountId: string;
+    amount: number;
+    date: string;
+    note?: string;
+  }) => Promise<void>;
   bulkImportTransactions: (items: Omit<Transaction, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>[]) => Promise<void>;
   deleteTransaction: (id: string) => Promise<void>;
 
@@ -161,6 +187,12 @@ interface FinansContextValue {
   deleteCategory: (id: string) => Promise<void>;
   loadStarterCategories: () => Promise<void>;
 
+  shoppingItems: ShoppingItem[];
+  addShoppingItems: (rawText: string) => Promise<void>;
+  toggleShoppingItem: (id: string, checked: boolean) => Promise<void>;
+  deleteShoppingItem: (id: string) => Promise<void>;
+  clearCheckedShoppingItems: () => Promise<void>;
+
   restoreBackupBundle: (bundle: BackupBundle, replaceExisting: boolean) => Promise<void>;
 }
 
@@ -177,13 +209,45 @@ function sanitizeId(id: string): string {
   return BLUEPRINT_LIMITS.idRegex.test(id) ? id.slice(0, BLUEPRINT_LIMITS.idMax) : '';
 }
 
+const ACTIVE_PAGE_STORAGE_KEY = 'finanstakip_active_page';
+const VALID_PAGES: PageId[] = [
+  'overview',
+  'cards',
+  'people',
+  'expenses',
+  'income-expense',
+  'accounts',
+  'installments',
+  'shopping-list',
+  'settings',
+];
+
 export function FinansProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [dataLoading, setDataLoading] = useState(false);
   const [fatalError, setFatalError] = useState<Error | null>(null);
+  const loadedUidRef = useRef<string | null>(null);
 
-  const [activePage, setActivePage] = useState<PageId>('overview');
+  const [activePage, setActivePageState] = useState<PageId>(() => {
+    try {
+      const saved = sessionStorage.getItem(ACTIVE_PAGE_STORAGE_KEY) as PageId | null;
+      if (saved && VALID_PAGES.includes(saved)) return saved;
+    } catch {
+      // sessionStorage erişimi engellenirse varsayılan sayfayı kullan
+    }
+    return 'overview';
+  });
+
+  const setActivePage = useCallback((page: PageId) => {
+    setActivePageState(page);
+    try {
+      sessionStorage.setItem(ACTIVE_PAGE_STORAGE_KEY, page);
+    } catch {
+      // Yoksay
+    }
+  }, []);
+
   const [periodPreset, setPeriodPreset] = useState<PeriodPreset>('this_month');
   const [anchorMonth, setAnchorMonth] = useState<string>(() => getCurrentMonthKey());
 
@@ -196,6 +260,12 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
   const [cardPayments, setCardPayments] = useState<CardPayment[]>([]);
   const [installments, setInstallments] = useState<InstallmentPlan[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [shoppingItems, setShoppingItems] = useState<ShoppingItem[]>([]);
+  const [budgetSettings, setBudgetSettings] = useState<MonthlyBudgetSettings>({
+    monthlyBudgetTarget: 0,
+    budgetAlertPercent: 80,
+    budgetScope: 'personal',
+  });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   if (fatalError) {
@@ -260,27 +330,42 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
         setCardPayments([]);
         setInstallments([]);
         setCategories([]);
+        setShoppingItems([]);
+        setBudgetSettings({
+          monthlyBudgetTarget: 0,
+          budgetAlertPercent: 80,
+          budgetScope: 'personal',
+        });
       }
     });
     return () => unsub();
   }, []);
 
+  const currentUid = user?.uid || null;
+
   useEffect(() => {
-    if (!user) return;
-    setDataLoading(true);
-    const uid = user.uid;
+    if (!currentUid) {
+      loadedUidRef.current = null;
+      setDataLoading(false);
+      return;
+    }
+    if (loadedUidRef.current !== currentUid) {
+      setDataLoading(true);
+    }
+    const uid = currentUid;
     let readyCount = 0;
     const markReady = () => {
       readyCount += 1;
-      if (readyCount >= 9) {
+      if (readyCount >= 10) {
+        loadedUidRef.current = uid;
         setDataLoading(false);
       }
     };
 
-    const subscribeCol = <T extends { id: string; date?: string }>(
+    const subscribeCol = <T extends { id: string; date?: string; order?: number }>(
       subPath: string,
       setter: React.Dispatch<React.SetStateAction<T[]>>,
-      sortMode: 'date_desc' | 'none' = 'none',
+      sortMode: 'date_desc' | 'order_asc' | 'none' = 'none',
     ) => {
       const fullPath = `users/${uid}/${subPath}`;
       const q = query(collection(db, fullPath), where('ownerId', '==', uid));
@@ -290,6 +375,8 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
           const rows = snapshot.docs.map((d) => ({ ...(d.data() as Omit<T, 'id'>), id: d.id } as T));
           if (sortMode === 'date_desc') {
             rows.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+          } else if (sortMode === 'order_asc') {
+            rows.sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
           }
           setter(rows);
           markReady();
@@ -305,7 +392,33 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
       );
     };
 
+    const userProfileUnsub = onSnapshot(
+      doc(db, `users/${uid}`),
+      (snap) => {
+        if (!snap.exists()) return;
+        const d = snap.data();
+        const target =
+          typeof d.monthlyBudgetTarget === 'number' && Number.isFinite(d.monthlyBudgetTarget)
+            ? Math.max(0, d.monthlyBudgetTarget)
+            : 0;
+        const alertPct =
+          typeof d.budgetAlertPercent === 'number' && Number.isFinite(d.budgetAlertPercent)
+            ? Math.min(99, Math.max(1, Math.round(d.budgetAlertPercent)))
+            : 80;
+        const scope: BudgetScope = d.budgetScope === 'all' ? 'all' : 'personal';
+        setBudgetSettings({
+          monthlyBudgetTarget: target,
+          budgetAlertPercent: alertPct,
+          budgetScope: scope,
+        });
+      },
+      () => {
+        // Bütçe ayarları okunamazsa varsayılanları koru
+      },
+    );
+
     const unsubs = [
+      userProfileUnsub,
       subscribeCol<Account>('accounts', setAccounts),
       subscribeCol<CreditCard>('creditCards', setCreditCards),
       subscribeCol<Person>('people', setPeople),
@@ -315,12 +428,13 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
       subscribeCol<CardPayment>('cardPayments', setCardPayments, 'date_desc'),
       subscribeCol<InstallmentPlan>('installments', setInstallments),
       subscribeCol<Category>('categories', setCategories),
+      subscribeCol<ShoppingItem>('shoppingItems', setShoppingItems, 'order_asc'),
     ];
 
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [user]);
+  }, [currentUid]);
 
   const signInWithGoogle = useCallback(async () => {
     try {
@@ -351,8 +465,7 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
     }
     for (const exp of expenses) {
       if (exp.paymentMethod === 'cash' && exp.accountId && exp.accountId in map) {
-        const effective = exp.pointsUsed ? exp.statementAmount : exp.amount;
-        map[exp.accountId] -= effective;
+        map[exp.accountId] -= getSignedExpenseAmount(exp);
       }
     }
     for (const cp of cardPayments) {
@@ -434,9 +547,10 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
   const personMetricsMap = useMemo(() => {
     const result: Record<string, ComputedPersonMetrics> = {};
     for (const person of people) {
+      const openingBalance = Number(person.openingBalance) || 0;
       const personExpenses = expenses.filter((e) => e.personId === person.id);
       const totalSpent = personExpenses.reduce(
-        (sum, e) => sum + (e.pointsUsed ? e.statementAmount : e.amount),
+        (sum, e) => sum + getSignedExpenseAmount(e),
         0,
       );
       let periodSpent = 0;
@@ -458,9 +572,10 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
 
       result[person.id] = {
         person,
+        openingBalance: Number(openingBalance.toFixed(2)),
         totalSpent: Number(totalSpent.toFixed(2)),
         totalCollected: Number(totalCollected.toFixed(2)),
-        remainingReceivable: Number(Math.max(0, totalSpent - totalCollected).toFixed(2)),
+        remainingReceivable: Number((openingBalance + totalSpent - totalCollected).toFixed(2)),
         transactionCount: personExpenses.length,
         periodSpent: Number(periodSpent.toFixed(2)),
         periodCollected: Number(periodCollected.toFixed(2)),
@@ -508,6 +623,7 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
   const mergedLedgerItems = useMemo(() => {
     const items: LedgerDisplayItem[] = [];
     for (const tx of transactions) {
+      if (tx.category === 'Transfer') continue;
       items.push({
         id: tx.id,
         source: 'transaction',
@@ -548,6 +664,79 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
     if (!user) throw new Error('Oturum açık değil.');
     return user.uid;
   }, [user]);
+
+  const checkBudgetQuotaForMonth = useCallback(
+    (monthKey: string, nextExpenses: Expense[], nextTransactions: Transaction[]) => {
+      const target = Number(budgetSettings.monthlyBudgetTarget) || 0;
+      if (target <= 0 || !BLUEPRINT_LIMITS.monthRegex.test(monthKey)) return;
+      const scope = budgetSettings.budgetScope;
+      let spent = 0;
+      for (const exp of nextExpenses) {
+        if (scope === 'personal' && !exp.isPersonal) continue;
+        const slices = getExpenseInstallmentSlices(exp);
+        for (const sl of slices) {
+          if (sl.dueMonth === monthKey) spent += sl.amount;
+        }
+      }
+      for (const tx of nextTransactions) {
+        if (tx.type === 'expense' && tx.category !== 'Transfer' && tx.date.startsWith(monthKey)) {
+          spent += tx.amount;
+        }
+      }
+      spent = Number(spent.toFixed(2));
+      const pct = (spent / target) * 100;
+      const alertPct = Math.min(99, Math.max(1, Math.round(budgetSettings.budgetAlertPercent || 80)));
+
+      if (spent >= target) {
+        pushToast(
+          `Kota uyarısı: ${formatMonthLabel(monthKey)} bütçe hedefiniz (${formatTRY(target)}) aşıldı! Güncel: ${formatTRY(spent)}`,
+          'error',
+        );
+      } else if (pct >= alertPct) {
+        pushToast(
+          `Kota uyarısı: ${formatMonthLabel(monthKey)} harcama kotanızın %${Math.round(pct)} seviyesine ulaştınız (${formatTRY(spent)} / ${formatTRY(target)}).`,
+          'info',
+        );
+      }
+    },
+    [budgetSettings, pushToast],
+  );
+
+  const saveBudgetSettings = useCallback(
+    async (settings: MonthlyBudgetSettings) => {
+      const uid = requireUid();
+      const path = `users/${uid}`;
+      const monthlyBudgetTarget = Math.max(
+        0,
+        Number.isFinite(Number(settings.monthlyBudgetTarget))
+          ? Number(Number(settings.monthlyBudgetTarget).toFixed(2))
+          : 0,
+      );
+      const budgetAlertPercent = Math.min(
+        99,
+        Math.max(1, Math.round(Number(settings.budgetAlertPercent) || 80)),
+      );
+      const budgetScope: BudgetScope = settings.budgetScope === 'all' ? 'all' : 'personal';
+
+      try {
+        await updateDoc(doc(db, path), {
+          monthlyBudgetTarget,
+          budgetAlertPercent,
+          budgetScope,
+          updatedAt: serverTimestamp(),
+        });
+        setBudgetSettings({ monthlyBudgetTarget, budgetAlertPercent, budgetScope });
+        pushToast(
+          monthlyBudgetTarget > 0
+            ? 'Aylık bütçe hedefi ve harcama kotası kaydedildi.'
+            : 'Aylık bütçe hedefi temizlendi.',
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [requireUid, pushToast],
+  );
 
   const saveAccount = useCallback(
     async (data: Omit<Account, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>, existingId?: string) => {
@@ -716,6 +905,7 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
         name: clampStr(data.name, BLUEPRINT_LIMITS.personNameMax, 'Kişi'),
         relation: clampStr(data.relation, BLUEPRINT_LIMITS.relationMax, ''),
         avatarColor: data.avatarColor,
+        openingBalance: Number.isFinite(Number(data.openingBalance)) ? Number(data.openingBalance) : 0,
         updatedAt: serverTimestamp(),
       };
       try {
@@ -753,9 +943,17 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
       const uid = requireUid();
       const id = existingId ? sanitizeId(existingId) : generateDocId();
       const path = `users/${uid}/expenses/${id}`;
+      const existingExpense = existingId ? expenses.find((e) => e.id === id) : undefined;
       const amount = Math.max(0.01, Number(data.amount) || 0.01);
       const pointsUsed = Boolean(data.pointsUsed);
       const statementAmount = pointsUsed ? Math.max(0, Number(data.statementAmount) || 0) : amount;
+      const entryType =
+        data.entryType === 'refund' || (!data.entryType && existingExpense?.entryType === 'refund')
+          ? 'refund'
+          : 'expense';
+      const refundOfExpenseId = sanitizeId(
+        data.refundOfExpenseId ?? existingExpense?.refundOfExpenseId ?? '',
+      );
 
       const payload = {
         ownerId: uid,
@@ -773,6 +971,8 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
         dueMonth: BLUEPRINT_LIMITS.monthRegex.test(data.dueMonth) ? data.dueMonth : getCurrentMonthKey(),
         isPersonal: Boolean(data.isPersonal),
         isPaid: Boolean(data.isPaid),
+        entryType,
+        refundOfExpenseId,
         updatedAt: serverTimestamp(),
       };
       try {
@@ -784,11 +984,37 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
           await setDoc(doc(db, path), { ...payload, createdAt: serverTimestamp() });
           pushToast('Harcama eklendi.');
         }
+        if (entryType === 'expense') {
+          const simulatedExp: Expense = {
+            id,
+            ownerId: uid,
+            description: payload.description,
+            paymentMethod: payload.paymentMethod as 'card' | 'cash',
+            cardId: payload.cardId,
+            accountId: payload.accountId,
+            personId: payload.personId,
+            amount: payload.amount,
+            pointsUsed: payload.pointsUsed,
+            statementAmount: payload.statementAmount,
+            category: payload.category,
+            date: payload.date,
+            installmentCount: payload.installmentCount,
+            dueMonth: payload.dueMonth,
+            isPersonal: payload.isPersonal,
+            isPaid: payload.isPaid,
+            entryType: 'expense',
+            refundOfExpenseId: payload.refundOfExpenseId,
+          };
+          const nextExpenses = existingId
+            ? expenses.map((e) => (e.id === id ? simulatedExp : e))
+            : [...expenses, simulatedExp];
+          checkBudgetQuotaForMonth(payload.dueMonth, nextExpenses, transactions);
+        }
       } catch (err) {
         handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, path);
       }
     },
-    [requireUid, pushToast],
+    [requireUid, expenses, transactions, checkBudgetQuotaForMonth, pushToast],
   );
 
   const saveSplitExpense = useCallback(
@@ -868,6 +1094,8 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
           dueMonth: BLUEPRINT_LIMITS.monthRegex.test(baseData.dueMonth) ? baseData.dueMonth : getCurrentMonthKey(),
           isPersonal: entry.isPersonal,
           isPaid: Boolean(baseData.isPaid),
+          entryType: 'expense',
+          refundOfExpenseId: '',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -880,8 +1108,99 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
             ? `Harcama güncellenerek ${entries.length} paya bölündü.`
             : `Harcama ${entries.length} paya bölünerek kaydedildi.`,
         );
+        const safeDueMonth = BLUEPRINT_LIMITS.monthRegex.test(baseData.dueMonth)
+          ? baseData.dueMonth
+          : getCurrentMonthKey();
+        const simulatedSplits: Expense[] = entries.map((entry, idx) => ({
+          id: `sim-${idx}-${Date.now()}`,
+          ownerId: uid,
+          description: baseData.description,
+          paymentMethod: baseData.paymentMethod === 'cash' ? 'cash' : 'card',
+          cardId: baseData.cardId,
+          accountId: baseData.accountId,
+          personId: entry.personId,
+          amount: entry.amount,
+          pointsUsed,
+          statementAmount: pointsUsed ? Number((entry.amount * ratio).toFixed(2)) : entry.amount,
+          category: baseData.category,
+          date: baseData.date,
+          installmentCount: Math.min(60, Math.max(1, Math.round(Number(baseData.installmentCount) || 1))),
+          dueMonth: safeDueMonth,
+          isPersonal: entry.isPersonal,
+          isPaid: Boolean(baseData.isPaid),
+          entryType: 'expense',
+          refundOfExpenseId: '',
+        }));
+        const filteredPrev = replaceExpenseId
+          ? expenses.filter((e) => e.id !== sanitizeId(replaceExpenseId))
+          : expenses;
+        checkBudgetQuotaForMonth(safeDueMonth, [...filteredPrev, ...simulatedSplits], transactions);
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `users/${uid}/expenses`);
+      }
+    },
+    [requireUid, expenses, transactions, checkBudgetQuotaForMonth, pushToast],
+  );
+
+  const saveRefundExpense = useCallback(
+    async (
+      originalExpense: Expense,
+      refundData: {
+        amount: number;
+        date: string;
+        dueMonth: string;
+        installmentCount: number;
+        description: string;
+      },
+    ) => {
+      const uid = requireUid();
+      const id = generateDocId();
+      const path = `users/${uid}/expenses/${id}`;
+      const amount = Math.max(0.01, Number(refundData.amount) || 0.01);
+      const installmentCount = Math.min(
+        60,
+        Math.max(1, Math.round(Number(refundData.installmentCount) || 1)),
+      );
+      const safeDate = BLUEPRINT_LIMITS.dateRegex.test(refundData.date)
+        ? refundData.date
+        : getTodayDateStr();
+      const safeDueMonth = BLUEPRINT_LIMITS.monthRegex.test(refundData.dueMonth)
+        ? refundData.dueMonth
+        : getCurrentMonthKey();
+
+      try {
+        await setDoc(doc(db, path), {
+          ownerId: uid,
+          description: clampStr(
+            refundData.description,
+            BLUEPRINT_LIMITS.descriptionMax,
+            `İade: ${originalExpense.description}`,
+          ),
+          paymentMethod: originalExpense.paymentMethod === 'cash' ? 'cash' : 'card',
+          cardId: originalExpense.paymentMethod === 'card' ? sanitizeId(originalExpense.cardId) : '',
+          accountId: originalExpense.paymentMethod === 'cash' ? sanitizeId(originalExpense.accountId) : '',
+          personId: sanitizeId(originalExpense.personId),
+          amount,
+          pointsUsed: false,
+          statementAmount: amount,
+          category: clampStr(originalExpense.category, BLUEPRINT_LIMITS.categoryMax, 'Diğer'),
+          date: safeDate,
+          installmentCount,
+          dueMonth: safeDueMonth,
+          isPersonal: Boolean(originalExpense.isPersonal),
+          isPaid: false,
+          entryType: 'refund',
+          refundOfExpenseId: sanitizeId(originalExpense.id),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        pushToast(
+          installmentCount > 1
+            ? `İade ${installmentCount} döneme dağıtılarak kaydedildi.`
+            : 'İade kaydı oluşturuldu.',
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, path);
       }
     },
     [requireUid, pushToast],
@@ -913,6 +1232,8 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
             dueMonth: BLUEPRINT_LIMITS.monthRegex.test(item.dueMonth) ? item.dueMonth : getCurrentMonthKey(),
             isPersonal: Boolean(item.isPersonal),
             isPaid: Boolean(item.isPaid),
+            entryType: item.entryType === 'refund' ? 'refund' : 'expense',
+            refundOfExpenseId: sanitizeId(item.refundOfExpenseId || ''),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -1018,11 +1339,96 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
           await setDoc(doc(db, path), { ...payload, createdAt: serverTimestamp() });
           pushToast(payload.type === 'income' ? 'Gelir eklendi.' : 'Gider eklendi.');
         }
+        if (payload.type === 'expense' && payload.category !== 'Transfer') {
+          const simulatedTx: Transaction = {
+            id,
+            ownerId: uid,
+            type: 'expense',
+            title: payload.title,
+            category: payload.category,
+            amount: payload.amount,
+            date: payload.date,
+            accountId: payload.accountId,
+          };
+          const nextTxs = existingId
+            ? transactions.map((t) => (t.id === id ? simulatedTx : t))
+            : [...transactions, simulatedTx];
+          checkBudgetQuotaForMonth(payload.date.slice(0, 7), expenses, nextTxs);
+        }
       } catch (err) {
         handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, path);
       }
     },
-    [requireUid, pushToast],
+    [requireUid, expenses, transactions, checkBudgetQuotaForMonth, pushToast],
+  );
+
+  const transferBetweenAccounts = useCallback(
+    async (params: {
+      fromAccountId: string;
+      toAccountId: string;
+      amount: number;
+      date: string;
+      note?: string;
+    }) => {
+      const uid = requireUid();
+      const fromId = sanitizeId(params.fromAccountId);
+      const toId = sanitizeId(params.toAccountId);
+      if (!fromId || !toId || fromId === toId) {
+        pushToast('Lütfen farklı iki hesap seçin.', 'error');
+        return;
+      }
+      const fromAcc = accounts.find((a) => a.id === fromId);
+      const toAcc = accounts.find((a) => a.id === toId);
+      const safeAmount = Math.max(0.01, Number(params.amount) || 0.01);
+      const safeDate = BLUEPRINT_LIMITS.dateRegex.test(params.date) ? params.date : getTodayDateStr();
+      const noteText = params.note?.trim();
+
+      const outTitle = clampStr(
+        noteText ? `${noteText} (${toAcc?.name || 'Hedef'} hesabına)` : `${toAcc?.name || 'Hedef'} hesabına transfer`,
+        BLUEPRINT_LIMITS.descriptionMax,
+        'Hesap Transferi',
+      );
+      const inTitle = clampStr(
+        noteText ? `${noteText} (${fromAcc?.name || 'Kaynak'} hesabından)` : `${fromAcc?.name || 'Kaynak'} hesabından transfer`,
+        BLUEPRINT_LIMITS.descriptionMax,
+        'Hesap Transferi',
+      );
+
+      const batch = writeBatch(db);
+      const outId = generateDocId();
+      const inId = generateDocId();
+
+      batch.set(doc(db, `users/${uid}/transactions/${outId}`), {
+        ownerId: uid,
+        type: 'expense',
+        title: outTitle,
+        category: 'Transfer',
+        amount: safeAmount,
+        date: safeDate,
+        accountId: fromId,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, `users/${uid}/transactions/${inId}`), {
+        ownerId: uid,
+        type: 'income',
+        title: inTitle,
+        category: 'Transfer',
+        amount: safeAmount,
+        date: safeDate,
+        accountId: toId,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      try {
+        await batch.commit();
+        pushToast('Hesaplar arası transfer kaydedildi.');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `users/${uid}/transactions`);
+      }
+    },
+    [requireUid, accounts, pushToast],
   );
 
   const bulkImportTransactions = useCallback(
@@ -1309,6 +1715,84 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
     }
   }, [requireUid, categories, pushToast]);
 
+  const addShoppingItems = useCallback(
+    async (rawText: string) => {
+      const uid = requireUid();
+      const parts = rawText
+        .split(',')
+        .map((s) => clampStr(s, BLUEPRINT_LIMITS.shoppingItemTitleMax, ''))
+        .filter(Boolean);
+      if (parts.length === 0) return;
+
+      const maxOrder = shoppingItems.reduce((m, item) => Math.max(m, item.order || 0), 0);
+      const batch = writeBatch(db);
+      parts.forEach((title, idx) => {
+        const id = generateDocId();
+        batch.set(doc(db, `users/${uid}/shoppingItems/${id}`), {
+          ownerId: uid,
+          title,
+          checked: false,
+          order: maxOrder + idx + 1,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      });
+
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `users/${uid}/shoppingItems`);
+      }
+    },
+    [requireUid, shoppingItems],
+  );
+
+  const toggleShoppingItem = useCallback(
+    async (id: string, checked: boolean) => {
+      const uid = requireUid();
+      const path = `users/${uid}/shoppingItems/${id}`;
+      try {
+        await updateDoc(doc(db, path), {
+          checked: Boolean(checked),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [requireUid],
+  );
+
+  const deleteShoppingItem = useCallback(
+    async (id: string) => {
+      const uid = requireUid();
+      const path = `users/${uid}/shoppingItems/${id}`;
+      try {
+        await deleteDoc(doc(db, path));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, path);
+      }
+    },
+    [requireUid],
+  );
+
+  const clearCheckedShoppingItems = useCallback(async () => {
+    const uid = requireUid();
+    const checkedItems = shoppingItems.filter((item) => item.checked);
+    if (checkedItems.length === 0) return;
+
+    const batch = writeBatch(db);
+    for (const item of checkedItems) {
+      batch.delete(doc(db, `users/${uid}/shoppingItems/${item.id}`));
+    }
+    try {
+      await batch.commit();
+      pushToast(`${checkedItems.length} alınan ürün listeden silindi.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `users/${uid}/shoppingItems`);
+    }
+  }, [requireUid, shoppingItems, pushToast]);
+
   const restoreBackupBundle = useCallback(
     async (bundle: BackupBundle, replaceExisting: boolean) => {
       const uid = requireUid();
@@ -1326,6 +1810,9 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
           ['installments', installments],
           ['categories', categories],
         ];
+        if (bundle.shoppingItems !== undefined) {
+          existingMap.push(['shoppingItems', shoppingItems]);
+        }
         for (const [col, list] of existingMap) {
           for (const item of list) {
             ops.push({ type: 'delete', path: `users/${uid}/${col}/${item.id}` });
@@ -1367,6 +1854,9 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
       enqueueSet('cardPayments', bundle.cardPayments);
       enqueueSet('installments', bundle.installments);
       enqueueSet('categories', bundle.categories);
+      if (bundle.shoppingItems && bundle.shoppingItems.length > 0) {
+        enqueueSet('shoppingItems', bundle.shoppingItems);
+      }
 
       for (let i = 0; i < ops.length; i += 400) {
         const chunk = ops.slice(i, i + 400);
@@ -1385,6 +1875,11 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
           handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
         }
       }
+
+      if (bundle.budgetSettings) {
+        await saveBudgetSettings(bundle.budgetSettings);
+      }
+
       pushToast('Yedek dosyası başarıyla geri yüklendi.');
     },
     [
@@ -1398,6 +1893,8 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
       cardPayments,
       installments,
       categories,
+      shoppingItems,
+      saveBudgetSettings,
       pushToast,
     ],
   );
@@ -1429,6 +1926,8 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
     toasts,
     pushToast,
     dismissToast,
+    budgetSettings,
+    saveBudgetSettings,
     signInWithGoogle,
     logout,
     saveAccount,
@@ -1441,12 +1940,14 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
     deletePerson,
     saveExpense,
     saveSplitExpense,
+    saveRefundExpense,
     bulkImportExpenses,
     toggleExpensePaid,
     bulkSetExpensesPaid,
     bulkDeleteExpenses,
     deleteExpense,
     saveTransaction,
+    transferBetweenAccounts,
     bulkImportTransactions,
     deleteTransaction,
     saveCollection,
@@ -1459,6 +1960,11 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
     saveCategory,
     deleteCategory,
     loadStarterCategories,
+    shoppingItems,
+    addShoppingItems,
+    toggleShoppingItem,
+    deleteShoppingItem,
+    clearCheckedShoppingItems,
     restoreBackupBundle,
   };
 

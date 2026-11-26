@@ -6,6 +6,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthScreen } from './components/AuthScreen';
 import { LayoutShell } from './components/LayoutShell';
 import { ToastContainer } from './components/ToastContainer';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { OverviewPage } from './pages/OverviewPage';
 import { CreditCardsPage } from './pages/CreditCardsPage';
 import { PeoplePage } from './pages/PeoplePage';
@@ -13,6 +14,7 @@ import { ExpensesPage } from './pages/ExpensesPage';
 import { IncomeExpensePage } from './pages/IncomeExpensePage';
 import { AccountsPage } from './pages/AccountsPage';
 import { InstallmentsPage } from './pages/InstallmentsPage';
+import { ShoppingListPage } from './pages/ShoppingListPage';
 import { SettingsPage } from './pages/SettingsPage';
 
 function AppRouter() {
@@ -68,6 +70,8 @@ function AppRouter() {
         return <AccountsPage />;
       case 'installments':
         return <InstallmentsPage />;
+      case 'shopping-list':
+        return <ShoppingListPage />;
       case 'settings':
         return <SettingsPage />;
       default:
@@ -89,6 +93,7 @@ export default function App() {
       <ThemeProvider>
         <FinansProvider>
           <AppRouter />
+          <OfflineIndicator />
         </FinansProvider>
       </ThemeProvider>
     </ErrorBoundary>

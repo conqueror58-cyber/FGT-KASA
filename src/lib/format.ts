@@ -144,8 +144,16 @@ export interface ExpenseInstallmentSlice {
   amount: number;
 }
 
+export function getSignedExpenseAmount(
+  expense: Pick<Expense, 'amount' | 'pointsUsed' | 'statementAmount' | 'entryType'>,
+): number {
+  const raw = expense.pointsUsed ? expense.statementAmount : expense.amount;
+  return expense.entryType === 'refund' ? -raw : raw;
+}
+
 export function getExpenseInstallmentSlices(expense: Expense): ExpenseInstallmentSlice[] {
   const count = Math.max(1, expense.installmentCount || 1);
+  const sign = expense.entryType === 'refund' ? -1 : 1;
   const baseTotal = expense.pointsUsed ? expense.statementAmount : expense.amount;
   const perSliceRaw = Math.floor((baseTotal / count) * 100) / 100;
   const remainder = Number((baseTotal - perSliceRaw * count).toFixed(2));
@@ -153,7 +161,8 @@ export function getExpenseInstallmentSlices(expense: Expense): ExpenseInstallmen
   const slices: ExpenseInstallmentSlice[] = [];
   for (let i = 0; i < count; i++) {
     const dueMonth = addMonths(expense.dueMonth, i);
-    const sliceAmount = i === 0 ? Number((perSliceRaw + remainder).toFixed(2)) : perSliceRaw;
+    const absSliceAmount = i === 0 ? Number((perSliceRaw + remainder).toFixed(2)) : perSliceRaw;
+    const sliceAmount = Number((absSliceAmount * sign).toFixed(2));
     const day = expense.date.slice(8, 10) || '01';
     slices.push({
       expenseId: expense.id,
