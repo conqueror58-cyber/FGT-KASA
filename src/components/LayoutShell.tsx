@@ -12,6 +12,7 @@ import {
   Menu,
   Moon,
   Receipt,
+  Repeat,
   Search,
   Settings,
   ShoppingCart,
@@ -41,6 +42,7 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'income-expense', label: 'Gelir / Gider', icon: TrendingUp },
   { id: 'accounts', label: 'Hesaplar', icon: Landmark },
   { id: 'installments', label: 'Taksitler', icon: CalendarClock },
+  { id: 'recurring', label: 'Sabit Ödemeler', icon: Repeat },
   { id: 'shopping-list', label: 'Alışveriş Listesi', icon: ShoppingCart },
   { id: 'settings', label: 'Ayarlar', icon: Settings },
 ];
@@ -373,7 +375,13 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
                             </div>
                             <div className="text-right shrink-0">
                               <div className="text-xs font-semibold font-mono-num text-slate-900 dark:text-slate-100">
-                                {formatTRY(item.amount)}
+                                {item.kind === 'recurring' && item.amount <= 0 ? (
+                                  <span className="font-normal text-slate-500 dark:text-slate-400">
+                                    Değişken
+                                  </span>
+                                ) : (
+                                  formatTRY(item.amount)
+                                )}
                               </div>
                               <div
                                 className={`text-[11px] ${

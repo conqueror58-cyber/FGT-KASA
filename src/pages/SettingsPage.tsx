@@ -46,6 +46,7 @@ export function SettingsPage() {
     installments,
     categories,
     shoppingItems,
+    recurringItems,
     budgetSettings,
     saveCategory,
     deleteCategory,
@@ -132,6 +133,7 @@ export function SettingsPage() {
       installments,
       categories,
       shoppingItems,
+      recurringItems,
       budgetSettings,
     });
     pushToast('JSON yedek dosyası indirildi.');
@@ -156,7 +158,8 @@ export function SettingsPage() {
         parsed.cardPayments.length +
         parsed.installments.length +
         parsed.categories.length +
-        (parsed.shoppingItems?.length || 0);
+        (parsed.shoppingItems?.length || 0) +
+        (parsed.recurringItems?.length || 0);
 
       if (totalCount === 0 && !parsed.budgetSettings) {
         pushToast('Seçilen yedek dosyasında geri yüklenecek kayıt bulunamadı.', 'error');
@@ -470,6 +473,9 @@ export function SettingsPage() {
               kart, {pendingRestore.people.length} kişi, {pendingRestore.accounts.length} hesap
               {pendingRestore.shoppingItems
                 ? `, ${pendingRestore.shoppingItems.length} alışveriş ürünü`
+                : ''}
+              {pendingRestore.recurringItems
+                ? `, ${pendingRestore.recurringItems.length} sabit ödeme`
                 : ''}{' '}
               ve {pendingRestore.installments.length} taksit bulundu.
             </p>

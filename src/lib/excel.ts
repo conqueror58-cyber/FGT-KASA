@@ -9,6 +9,7 @@ import {
   InstallmentPlan,
   MonthlyBudgetSettings,
   Person,
+  RecurringItem,
   ShoppingItem,
   Transaction,
 } from '../types/finance';
@@ -224,6 +225,7 @@ export interface BackupBundle {
   installments: Omit<InstallmentPlan, 'ownerId' | 'createdAt' | 'updatedAt'>[];
   categories: Omit<Category, 'ownerId' | 'createdAt' | 'updatedAt'>[];
   shoppingItems?: Omit<ShoppingItem, 'ownerId' | 'createdAt' | 'updatedAt'>[];
+  recurringItems?: Omit<RecurringItem, 'ownerId' | 'createdAt' | 'updatedAt'>[];
   budgetSettings?: MonthlyBudgetSettings;
 }
 

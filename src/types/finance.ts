@@ -6,6 +6,15 @@ export type ExpenseEntryType = 'expense' | 'refund';
 export type TransactionType = 'income' | 'expense';
 export type CategoryType = 'expense' | 'income' | 'ledger_expense';
 export type BudgetScope = 'personal' | 'all';
+export type RecurringPaymentMethod = 'account' | 'card';
+export type RecurringProcessChannel = 'card' | 'cash' | 'bank';
+
+export interface ProcessRecurringOptions {
+  amount?: number;
+  channel?: RecurringProcessChannel;
+  cardId?: string;
+  accountId?: string;
+}
 
 export interface MonthlyBudgetSettings {
   monthlyBudgetTarget: number;
@@ -21,6 +30,7 @@ export type PageId =
   | 'income-expense'
   | 'accounts'
   | 'installments'
+  | 'recurring'
   | 'shopping-list'
   | 'settings';
 
@@ -37,6 +47,7 @@ export const BLUEPRINT_LIMITS = {
   descriptionMax: 160,
   categoryMax: 60,
   shoppingItemTitleMax: 120,
+  recurringTitleMax: 100,
   noteMax: 160,
   installmentTitleMax: 100,
   installmentSubtitleMax: 100,
@@ -180,6 +191,25 @@ export interface ShoppingItem {
   updatedAt?: unknown;
 }
 
+export interface RecurringItem {
+  id: string;
+  ownerId: string;
+  title: string;
+  type: TransactionType;
+  category: string;
+  amount: number;
+  paymentMethod: RecurringPaymentMethod;
+  accountId: string;
+  cardId: string;
+  dayOfMonth: number;
+  nextDueDate: string;
+  isActive: boolean;
+  lastProcessedDate: string;
+  note: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface ComputedCardMetrics {
   card: CreditCard;
   effectiveLimit: number;
@@ -206,7 +236,7 @@ export interface ComputedPersonMetrics {
 
 export interface UpcomingPaymentItem {
   id: string;
-  kind: 'card' | 'installment';
+  kind: 'card' | 'installment' | 'recurring';
   title: string;
   subtitle: string;
   dueDate: string;

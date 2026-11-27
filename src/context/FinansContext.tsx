@@ -36,6 +36,8 @@ import {
   PageId,
   PeriodPreset,
   Person,
+  ProcessRecurringOptions,
+  RecurringItem,
   ShoppingItem,
   Transaction,
   UpcomingPaymentItem,
@@ -51,6 +53,7 @@ import {
 import {
   addMonths,
   addMonthsToDate,
+  advanceRecurringDate,
   daysBetweenToday,
   formatMonthLabel,
   formatTRY,
@@ -193,6 +196,16 @@ interface FinansContextValue {
   deleteShoppingItem: (id: string) => Promise<void>;
   clearCheckedShoppingItems: () => Promise<void>;
 
+  recurringItems: RecurringItem[];
+  saveRecurringItem: (
+    data: Omit<RecurringItem, 'id' | 'ownerId' | 'lastProcessedDate' | 'createdAt' | 'updatedAt'>,
+    existingId?: string,
+  ) => Promise<void>;
+  toggleRecurringActive: (id: string, isActive: boolean) => Promise<void>;
+  processRecurringItem: (item: RecurringItem, options?: ProcessRecurringOptions) => Promise<boolean>;
+  addVariableBillTemplates: () => Promise<void>;
+  deleteRecurringItem: (id: string) => Promise<void>;
+
   restoreBackupBundle: (bundle: BackupBundle, replaceExisting: boolean) => Promise<void>;
 }
 
@@ -218,6 +231,7 @@ const VALID_PAGES: PageId[] = [
   'income-expense',
   'accounts',
   'installments',
+  'recurring',
   'shopping-list',
   'settings',
 ];
@@ -261,6 +275,7 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
   const [installments, setInstallments] = useState<InstallmentPlan[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [shoppingItems, setShoppingItems] = useState<ShoppingItem[]>([]);
+  const [recurringItems, setRecurringItems] = useState<RecurringItem[]>([]);
   const [budgetSettings, setBudgetSettings] = useState<MonthlyBudgetSettings>({
     monthlyBudgetTarget: 0,
     budgetAlertPercent: 80,
@@ -331,6 +346,7 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
         setInstallments([]);
         setCategories([]);
         setShoppingItems([]);
+        setRecurringItems([]);
         setBudgetSettings({
           monthlyBudgetTarget: 0,
           budgetAlertPercent: 80,
@@ -356,16 +372,16 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
     let readyCount = 0;
     const markReady = () => {
       readyCount += 1;
-      if (readyCount >= 10) {
+      if (readyCount >= 11) {
         loadedUidRef.current = uid;
         setDataLoading(false);
       }
     };
 
-    const subscribeCol = <T extends { id: string; date?: string; order?: number }>(
+    const subscribeCol = <T extends { id: string; date?: string; order?: number; nextDueDate?: string }>(
       subPath: string,
       setter: React.Dispatch<React.SetStateAction<T[]>>,
-      sortMode: 'date_desc' | 'order_asc' | 'none' = 'none',
+      sortMode: 'date_desc' | 'order_asc' | 'due_asc' | 'none' = 'none',
     ) => {
       const fullPath = `users/${uid}/${subPath}`;
       const q = query(collection(db, fullPath), where('ownerId', '==', uid));
@@ -377,6 +393,8 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
             rows.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
           } else if (sortMode === 'order_asc') {
             rows.sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
+          } else if (sortMode === 'due_asc') {
+            rows.sort((a, b) => String(a.nextDueDate || '').localeCompare(String(b.nextDueDate || '')));
           }
           setter(rows);
           markReady();
@@ -429,6 +447,7 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
       subscribeCol<InstallmentPlan>('installments', setInstallments),
       subscribeCol<Category>('categories', setCategories),
       subscribeCol<ShoppingItem>('shoppingItems', setShoppingItems, 'order_asc'),
+      subscribeCol<RecurringItem>('recurringItems', setRecurringItems, 'due_asc'),
     ];
 
     return () => {
@@ -616,9 +635,22 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
         targetPage: 'installments',
       });
     }
+    for (const rec of recurringItems) {
+      if (!rec.isActive || rec.type !== 'expense') continue;
+      items.push({
+        id: `rec-${rec.id}`,
+        kind: 'recurring',
+        title: rec.title,
+        subtitle: `Sabit ödeme · ${rec.category}`,
+        dueDate: rec.nextDueDate,
+        daysLeft: daysBetweenToday(rec.nextDueDate),
+        amount: rec.amount,
+        targetPage: 'recurring',
+      });
+    }
     items.sort((a, b) => a.daysLeft - b.daysLeft);
     return items;
-  }, [creditCards, cardMetricsMap, installments]);
+  }, [creditCards, cardMetricsMap, installments, recurringItems]);
 
   const mergedLedgerItems = useMemo(() => {
     const items: LedgerDisplayItem[] = [];
@@ -1793,6 +1825,247 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
     }
   }, [requireUid, shoppingItems, pushToast]);
 
+  const saveRecurringItem = useCallback(
+    async (
+      data: Omit<RecurringItem, 'id' | 'ownerId' | 'lastProcessedDate' | 'createdAt' | 'updatedAt'>,
+      existingId?: string,
+    ) => {
+      const uid = requireUid();
+      const id = existingId ? sanitizeId(existingId) : generateDocId();
+      const path = `users/${uid}/recurringItems/${id}`;
+      const type = data.type === 'income' ? 'income' : 'expense';
+      const paymentMethod = type === 'expense' && data.paymentMethod === 'card' ? 'card' : 'account';
+      const rawAmount = Number(data.amount);
+      const safeAmount = Number.isFinite(rawAmount) && rawAmount > 0 ? Number(rawAmount.toFixed(2)) : 0;
+      const payload = {
+        ownerId: uid,
+        title: clampStr(data.title, BLUEPRINT_LIMITS.recurringTitleMax, 'Sabit Ödeme'),
+        type,
+        category: clampStr(data.category, BLUEPRINT_LIMITS.categoryMax, 'Diğer'),
+        amount: safeAmount,
+        paymentMethod,
+        accountId: paymentMethod === 'account' ? sanitizeId(data.accountId) : '',
+        cardId: paymentMethod === 'card' ? sanitizeId(data.cardId) : '',
+        dayOfMonth: Math.min(31, Math.max(1, Math.round(Number(data.dayOfMonth) || 1))),
+        nextDueDate: BLUEPRINT_LIMITS.dateRegex.test(data.nextDueDate)
+          ? data.nextDueDate
+          : getTodayDateStr(),
+        isActive: Boolean(data.isActive),
+        lastProcessedDate: '',
+        note: clampStr(data.note, BLUEPRINT_LIMITS.noteMax, ''),
+        updatedAt: serverTimestamp(),
+      };
+
+      try {
+        if (existingId) {
+          const { ownerId: _o, lastProcessedDate: _l, ...updateFields } = payload;
+          await updateDoc(doc(db, path), updateFields);
+          pushToast('Sabit ödeme güncellendi.');
+        } else {
+          await setDoc(doc(db, path), { ...payload, createdAt: serverTimestamp() });
+          pushToast('Sabit ödeme eklendi.');
+        }
+      } catch (err) {
+        handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, path);
+      }
+    },
+    [requireUid, pushToast],
+  );
+
+  const toggleRecurringActive = useCallback(
+    async (id: string, isActive: boolean) => {
+      const uid = requireUid();
+      const path = `users/${uid}/recurringItems/${id}`;
+      try {
+        await updateDoc(doc(db, path), {
+          isActive: Boolean(isActive),
+          updatedAt: serverTimestamp(),
+        });
+        pushToast(isActive ? 'Sabit ödeme aktifleştirildi.' : 'Sabit ödeme duraklatıldı.');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [requireUid, pushToast],
+  );
+
+  const processRecurringItem = useCallback(
+    async (item: RecurringItem, options?: ProcessRecurringOptions): Promise<boolean> => {
+      const uid = requireUid();
+      const rawAmount = options?.amount !== undefined ? Number(options.amount) : Number(item.amount);
+      const finalAmount = Number.isFinite(rawAmount) ? Number(rawAmount.toFixed(2)) : 0;
+
+      if (finalAmount <= 0) {
+        pushToast('Lütfen geçerli bir tutar girin.', 'error');
+        return false;
+      }
+
+      const today = getTodayDateStr();
+      const baseDueDate = BLUEPRINT_LIMITS.dateRegex.test(item.nextDueDate)
+        ? item.nextDueDate
+        : today;
+      const nextDueDate = advanceRecurringDate(baseDueDate, item.dayOfMonth);
+
+      const channel =
+        item.type === 'income'
+          ? 'cash'
+          : options?.channel || (item.paymentMethod === 'card' ? 'card' : 'cash');
+
+      const targetCardId = sanitizeId(options?.cardId ?? item.cardId);
+      const targetAccountId = sanitizeId(options?.accountId ?? item.accountId);
+
+      if (item.type === 'expense' && channel === 'card' && !targetCardId) {
+        pushToast('Lütfen harcama için bir kredi kartı seçin.', 'error');
+        return false;
+      }
+      if (item.type === 'expense' && channel === 'bank' && !targetAccountId) {
+        pushToast('Lütfen bir banka hesabı seçin.', 'error');
+        return false;
+      }
+
+      const batch = writeBatch(db);
+      batch.update(doc(db, `users/${uid}/recurringItems/${item.id}`), {
+        nextDueDate,
+        lastProcessedDate: today,
+        updatedAt: serverTimestamp(),
+      });
+
+      let createdExpense: Expense | null = null;
+      let quotaMonth = today.slice(0, 7) || getCurrentMonthKey();
+
+      if (item.type === 'expense') {
+        const expId = generateDocId();
+        const isCard = channel === 'card';
+        const card = isCard ? creditCards.find((c) => c.id === targetCardId) : undefined;
+        const cutoff = card?.cutoffDay || 23;
+        const day = Number(today.slice(8, 10)) || 1;
+        const baseMonth = today.slice(0, 7) || getCurrentMonthKey();
+        const dueMonth = isCard && day > cutoff ? addMonths(baseMonth, 1) : baseMonth;
+        quotaMonth = dueMonth;
+
+        const expPayload = {
+          ownerId: uid,
+          description: clampStr(item.title, BLUEPRINT_LIMITS.descriptionMax, 'Sabit Ödeme'),
+          paymentMethod: (isCard ? 'card' : 'cash') as 'card' | 'cash',
+          cardId: isCard ? targetCardId : '',
+          accountId: isCard ? '' : targetAccountId,
+          personId: '',
+          amount: finalAmount,
+          pointsUsed: false,
+          statementAmount: finalAmount,
+          category: clampStr(item.category, BLUEPRINT_LIMITS.categoryMax, 'Diğer'),
+          date: today,
+          installmentCount: 1,
+          dueMonth,
+          isPersonal: true,
+          isPaid: false,
+          entryType: 'expense' as const,
+          refundOfExpenseId: '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        batch.set(doc(db, `users/${uid}/expenses/${expId}`), expPayload);
+        createdExpense = { ...expPayload, id: expId };
+      } else {
+        const txId = generateDocId();
+        const txPayload = {
+          ownerId: uid,
+          type: 'income' as const,
+          title: clampStr(item.title, BLUEPRINT_LIMITS.descriptionMax, 'Sabit Gelir'),
+          category: clampStr(item.category, BLUEPRINT_LIMITS.categoryMax, 'Diğer'),
+          amount: finalAmount,
+          date: today,
+          accountId: targetAccountId,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        batch.set(doc(db, `users/${uid}/transactions/${txId}`), txPayload);
+      }
+
+      try {
+        await batch.commit();
+        pushToast(
+          item.type === 'expense'
+            ? `${item.title} (${formatTRY(finalAmount)}) giderlere işlendi.`
+            : `${item.title} (${formatTRY(finalAmount)}) gelirlere işlendi.`,
+        );
+        if (createdExpense) {
+          checkBudgetQuotaForMonth(quotaMonth, [...expenses, createdExpense], transactions);
+        }
+        return true;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${uid}/recurringItems/${item.id}`);
+        return false;
+      }
+    },
+    [requireUid, creditCards, expenses, transactions, checkBudgetQuotaForMonth, pushToast],
+  );
+
+  const addVariableBillTemplates = useCallback(async () => {
+    const uid = requireUid();
+    const defaults = [
+      { title: 'Elektrik Faturası', dayOfMonth: 15 },
+      { title: 'Doğalgaz Faturası', dayOfMonth: 18 },
+      { title: 'Su Faturası', dayOfMonth: 20 },
+      { title: 'İnternet Faturası', dayOfMonth: 10 },
+      { title: 'Cep Telefonu Faturası', dayOfMonth: 22 },
+    ];
+    const existingTitles = new Set(
+      recurringItems.map((r) => r.title.trim().toLocaleLowerCase('tr-TR')),
+    );
+    const toCreate = defaults.filter(
+      (d) => !existingTitles.has(d.title.toLocaleLowerCase('tr-TR')),
+    );
+    if (toCreate.length === 0) {
+      pushToast('Standart fatura kalemleri zaten listenizde mevcut.', 'info');
+      return;
+    }
+
+    const batch = writeBatch(db);
+    for (const tpl of toCreate) {
+      const id = generateDocId();
+      const occ = getNextDayOccurrence(tpl.dayOfMonth);
+      batch.set(doc(db, `users/${uid}/recurringItems/${id}`), {
+        ownerId: uid,
+        title: tpl.title,
+        type: 'expense',
+        category: 'Fatura',
+        amount: 0,
+        paymentMethod: 'account',
+        accountId: '',
+        cardId: '',
+        dayOfMonth: tpl.dayOfMonth,
+        nextDueDate: occ.dateStr,
+        isActive: true,
+        lastProcessedDate: '',
+        note: 'Değişken tutarlı fatura',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    try {
+      await batch.commit();
+      pushToast(`${toCreate.length} fatura kalemi tutarları boş olarak eklendi.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `users/${uid}/recurringItems`);
+    }
+  }, [requireUid, recurringItems, pushToast]);
+
+  const deleteRecurringItem = useCallback(
+    async (id: string) => {
+      const uid = requireUid();
+      const path = `users/${uid}/recurringItems/${id}`;
+      try {
+        await deleteDoc(doc(db, path));
+        pushToast('Sabit ödeme silindi.');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, path);
+      }
+    },
+    [requireUid, pushToast],
+  );
+
   const restoreBackupBundle = useCallback(
     async (bundle: BackupBundle, replaceExisting: boolean) => {
       const uid = requireUid();
@@ -1812,6 +2085,9 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
         ];
         if (bundle.shoppingItems !== undefined) {
           existingMap.push(['shoppingItems', shoppingItems]);
+        }
+        if (bundle.recurringItems !== undefined) {
+          existingMap.push(['recurringItems', recurringItems]);
         }
         for (const [col, list] of existingMap) {
           for (const item of list) {
@@ -1857,6 +2133,9 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
       if (bundle.shoppingItems && bundle.shoppingItems.length > 0) {
         enqueueSet('shoppingItems', bundle.shoppingItems);
       }
+      if (bundle.recurringItems && bundle.recurringItems.length > 0) {
+        enqueueSet('recurringItems', bundle.recurringItems);
+      }
 
       for (let i = 0; i < ops.length; i += 400) {
         const chunk = ops.slice(i, i + 400);
@@ -1894,6 +2173,7 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
       installments,
       categories,
       shoppingItems,
+      recurringItems,
       saveBudgetSettings,
       pushToast,
     ],
@@ -1965,6 +2245,12 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
     toggleShoppingItem,
     deleteShoppingItem,
     clearCheckedShoppingItems,
+    recurringItems,
+    saveRecurringItem,
+    toggleRecurringActive,
+    processRecurringItem,
+    addVariableBillTemplates,
+    deleteRecurringItem,
     restoreBackupBundle,
   };
 

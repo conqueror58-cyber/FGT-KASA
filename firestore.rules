@@ -229,6 +229,36 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidRecurringItem(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'type', 'category', 'amount', 'paymentMethod',
+          'accountId', 'cardId', 'dayOfMonth', 'nextDueDate', 'isActive',
+          'lastProcessedDate', 'note', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'type', 'category', 'amount', 'paymentMethod',
+          'accountId', 'cardId', 'dayOfMonth', 'nextDueDate', 'isActive',
+          'lastProcessedDate', 'note', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+        && data.type in ['expense', 'income']
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.amount is number && data.amount >= 0
+        && data.paymentMethod in ['account', 'card']
+        && isOptionalId(data.accountId)
+        && isOptionalId(data.cardId)
+        && data.dayOfMonth is int && data.dayOfMonth >= 1 && data.dayOfMonth <= 31
+        && isDateString(data.nextDueDate)
+        && data.isActive is bool
+        && data.lastProcessedDate is string && data.lastProcessedDate.size() <= 10
+        && (data.lastProcessedDate == '' || isDateString(data.lastProcessedDate))
+        && data.note is string && data.note.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- User Root & Subcollections ---
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
@@ -426,6 +456,30 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'checked', 'order', 'updatedAt'])
           );
         allow delete: if isValidId(userId) && isValidId(itemId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /recurringItems/{recurringId} {
+        allow get: if isValidId(userId) && isValidId(recurringId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(recurringId) && isOwner(userId)
+          && isValidRecurringItem(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(recurringId) && isOwner(userId)
+          && isValidRecurringItem(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'type', 'category', 'amount', 'paymentMethod',
+              'accountId', 'cardId', 'dayOfMonth', 'nextDueDate',
+              'isActive', 'note', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['nextDueDate', 'lastProcessedDate', 'updatedAt'])
+          );
+        allow delete: if isValidId(userId) && isValidId(recurringId) && isOwner(userId) && existing().ownerId == request.auth.uid;
       }
     }
   }

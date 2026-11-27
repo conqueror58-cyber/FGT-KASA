@@ -10,6 +10,7 @@ import {
   InstallmentPlan,
   MonthlyBudgetSettings,
   Person,
+  RecurringItem,
   ShoppingItem,
   Transaction,
 } from '../types/finance';
@@ -57,6 +58,7 @@ export function exportJsonBackup(params: {
   installments: InstallmentPlan[];
   categories: Category[];
   shoppingItems: ShoppingItem[];
+  recurringItems: RecurringItem[];
   budgetSettings: MonthlyBudgetSettings;
 }): void {
   const payload: JsonBackupPayload = {
@@ -74,6 +76,7 @@ export function exportJsonBackup(params: {
       installments: stripFirestoreMeta(params.installments),
       categories: stripFirestoreMeta(params.categories),
       shoppingItems: stripFirestoreMeta(params.shoppingItems),
+      recurringItems: stripFirestoreMeta(params.recurringItems),
       budgetSettings: {
         monthlyBudgetTarget: Math.max(0, Number(params.budgetSettings.monthlyBudgetTarget) || 0),
         budgetAlertPercent: Math.min(
@@ -258,6 +261,36 @@ export async function parseJsonBackup(file: File): Promise<BackupBundle> {
         .filter((s): s is NonNullable<typeof s> => s !== null)
     : undefined;
 
+  const recurringItems = Array.isArray(root.recurringItems)
+    ? arr('recurringItems')
+        .map((r) => {
+          const title = String(r.title ?? '').trim().slice(0, BLUEPRINT_LIMITS.recurringTitleMax);
+          if (!title) return null;
+          const nextDueDate = normalizeDate(r.nextDueDate);
+          const lastRaw = String(r.lastProcessedDate ?? '').trim();
+          const lastProcessedDate = BLUEPRINT_LIMITS.dateRegex.test(lastRaw) ? lastRaw : '';
+          const type: RecurringItem['type'] = r.type === 'income' ? 'income' : 'expense';
+          const paymentMethod: RecurringItem['paymentMethod'] =
+            type === 'expense' && r.paymentMethod === 'card' ? 'card' : 'account';
+          return {
+            id: sanitizeId(r.id),
+            title,
+            type,
+            category: String(r.category ?? 'Diğer').trim().slice(0, 60) || 'Diğer',
+            amount: Math.max(0, Number(r.amount) || 0),
+            paymentMethod,
+            accountId: paymentMethod === 'account' ? sanitizeId(r.accountId) : '',
+            cardId: paymentMethod === 'card' ? sanitizeId(r.cardId) : '',
+            dayOfMonth: Math.min(31, Math.max(1, Math.round(Number(r.dayOfMonth) || 1))),
+            nextDueDate,
+            isActive: r.isActive === undefined ? true : Boolean(r.isActive),
+            lastProcessedDate,
+            note: String(r.note ?? '').trim().slice(0, 160),
+          };
+        })
+        .filter((r): r is NonNullable<typeof r> => r !== null)
+    : undefined;
+
   let budgetSettings: MonthlyBudgetSettings | undefined;
   if (root.budgetSettings && typeof root.budgetSettings === 'object') {
     const bs = root.budgetSettings as Record<string, unknown>;
@@ -288,6 +321,7 @@ export async function parseJsonBackup(file: File): Promise<BackupBundle> {
     installments,
     categories,
     ...(shoppingItems !== undefined ? { shoppingItems } : {}),
+    ...(recurringItems !== undefined ? { recurringItems } : {}),
     ...(budgetSettings !== undefined ? { budgetSettings } : {}),
   };
 }

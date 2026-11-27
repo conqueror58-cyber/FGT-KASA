@@ -219,6 +219,45 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "title", "checked", "order", "createdAt", "updatedAt"]
+    },
+    "RecurringItem": {
+      "title": "RecurringItem",
+      "description": "Recurring fixed monthly bill, subscription, or income schedule",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "type": { "type": "string", "enum": ["expense", "income"] },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "amount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["account", "card"] },
+        "accountId": { "type": "string", "minLength": 0, "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "cardId": { "type": "string", "minLength": 0, "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "dayOfMonth": { "type": "integer" },
+        "nextDueDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "isActive": { "type": "boolean" },
+        "lastProcessedDate": { "type": "string", "minLength": 0, "maxLength": 10, "pattern": "^$|^\\d{4}-\\d{2}-\\d{2}$" },
+        "note": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "type",
+        "category",
+        "amount",
+        "paymentMethod",
+        "accountId",
+        "cardId",
+        "dayOfMonth",
+        "nextDueDate",
+        "isActive",
+        "lastProcessedDate",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -265,6 +304,10 @@
     "/users/{userId}/shoppingItems/{itemId}": {
       "schema": { "$ref": "#/entities/ShoppingItem" },
       "description": "Sidebar shopping list items"
+    },
+    "/users/{userId}/recurringItems/{recurringId}": {
+      "schema": { "$ref": "#/entities/RecurringItem" },
+      "description": "Recurring fixed monthly bills, subscriptions, and incomes"
     }
   }
 }

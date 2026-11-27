@@ -14,6 +14,7 @@ import { ExpensesPage } from './pages/ExpensesPage';
 import { IncomeExpensePage } from './pages/IncomeExpensePage';
 import { AccountsPage } from './pages/AccountsPage';
 import { InstallmentsPage } from './pages/InstallmentsPage';
+import { RecurringPage } from './pages/RecurringPage';
 import { ShoppingListPage } from './pages/ShoppingListPage';
 import { SettingsPage } from './pages/SettingsPage';
 
@@ -70,6 +71,8 @@ function AppRouter() {
         return <AccountsPage />;
       case 'installments':
         return <InstallmentsPage />;
+      case 'recurring':
+        return <RecurringPage />;
       case 'shopping-list':
         return <ShoppingListPage />;
       case 'settings':

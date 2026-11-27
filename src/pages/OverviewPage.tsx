@@ -3,6 +3,8 @@ import {
   BarChart3,
   CalendarClock,
   CreditCard,
+  Repeat,
+  Scale,
   TrendingDown,
   TrendingUp,
   Users,
@@ -123,6 +125,14 @@ export function OverviewPage() {
     };
   }, [cardMetricsMap]);
 
+  const realNetPosition = useMemo(
+    () =>
+      Number(
+        (netWorth + personReceivableStats.remaining - cardDebtStats.total).toFixed(2),
+      ),
+    [netWorth, personReceivableStats.remaining, cardDebtStats.total],
+  );
+
   // Last 6 months chart data
   const sixMonthData = useMemo(() => {
     const months = Array.from({ length: 6 }, (_, i) => addMonths(anchorMonth, i - 5));
@@ -184,6 +194,79 @@ export function OverviewPage() {
         anchorMonth={anchorMonth}
         onAnchorMonthChange={setAnchorMonth}
       />
+
+      {/* Gerçek Net Durum Card */}
+      <section className="rounded-2xl border border-slate-200 dark:border-slate-800/80 bg-white dark:bg-[#0c1322] p-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                realNetPosition >= 0
+                  ? 'bg-emerald-500/12 text-emerald-500'
+                  : 'bg-rose-500/12 text-rose-500'
+              }`}
+            >
+              <Scale className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Gerçek Net Durum
+                </h2>
+                <span
+                  className={`text-xs font-semibold ${
+                    realNetPosition >= 0 ? 'text-emerald-500' : 'text-rose-500'
+                  }`}
+                >
+                  · {realNetPosition >= 0 ? 'Artı Bakiye' : 'Eksi Bakiye'}
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Kasa ve banka bakiyeniz ile alacaklarınız toplamından güncel kart borçları düşülmüş net durumunuz
+              </p>
+            </div>
+          </div>
+
+          <div
+            className={`text-2xl sm:text-3xl font-bold font-mono-num ${
+              realNetPosition >= 0 ? 'text-emerald-500' : 'text-rose-500'
+            }`}
+          >
+            {formatTRY(realNetPosition, true)}
+          </div>
+        </div>
+
+        <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800/80 grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">Kasa + Banka (+)</div>
+            <div className="mt-1 text-sm sm:text-base font-bold font-mono-num text-slate-900 dark:text-slate-100">
+              {formatTRY(netWorth)}
+            </div>
+          </div>
+          <div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">Kişilerden Alacak (+)</div>
+            <div className="mt-1 text-sm sm:text-base font-bold font-mono-num text-teal-500">
+              {formatTRY(personReceivableStats.remaining)}
+            </div>
+          </div>
+          <div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">Toplam Kart Borcu (−)</div>
+            <div className="mt-1 text-sm sm:text-base font-bold font-mono-num text-rose-500">
+              {formatTRY(cardDebtStats.total)}
+            </div>
+          </div>
+          <div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">Net Finansal Fark</div>
+            <div
+              className={`mt-1 text-sm sm:text-base font-bold font-mono-num ${
+                realNetPosition >= 0 ? 'text-emerald-500' : 'text-rose-500'
+              }`}
+            >
+              {formatTRY(realNetPosition, true)}
+            </div>
+          </div>
+        </div>
+      </section>
 
       {/* 6 KPI Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -416,7 +499,7 @@ export function OverviewPage() {
               Yaklaşan Ödemeler
             </h2>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              Kart son ödeme günleri ve taksit vadeleri
+              Kart son ödeme günleri, taksit ve sabit ödeme vadeleri
             </p>
           </div>
 
@@ -439,6 +522,8 @@ export function OverviewPage() {
                     <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-500">
                       {item.kind === 'card' ? (
                         <CreditCard className="h-4 w-4" />
+                      ) : item.kind === 'recurring' ? (
+                        <Repeat className="h-4 w-4" />
                       ) : (
                         <CalendarClock className="h-4 w-4" />
                       )}
@@ -454,7 +539,13 @@ export function OverviewPage() {
                   </div>
                   <div className="text-right shrink-0">
                     <div className="text-sm font-bold font-mono-num text-slate-900 dark:text-slate-100">
-                      {formatTRY(item.amount)}
+                      {item.kind === 'recurring' && item.amount <= 0 ? (
+                        <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                          Değişken
+                        </span>
+                      ) : (
+                        formatTRY(item.amount)
+                      )}
                     </div>
                     <div
                       className={`text-xs font-medium ${

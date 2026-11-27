@@ -84,6 +84,16 @@ export function addMonthsToDate(dateStr: string, delta: number): string {
   return `${ty}-${tm}-${td}`;
 }
 
+export function advanceRecurringDate(dateStr: string, dayOfMonth: number): string {
+  const [y, m] = dateStr.split('-').map(Number);
+  const targetYearMonth = new Date(y, m, 1);
+  const ty = targetYearMonth.getFullYear();
+  const tmIndex = targetYearMonth.getMonth();
+  const maxDay = new Date(ty, tmIndex + 1, 0).getDate();
+  const clampedDay = Math.min(Math.max(1, dayOfMonth), maxDay);
+  return `${ty}-${String(tmIndex + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+}
+
 export function formatMonthLabel(monthKey: string): string {
   const [yStr, mStr] = monthKey.split('-');
   const idx = Number(mStr) - 1;
