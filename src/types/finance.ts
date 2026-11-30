@@ -1,7 +1,7 @@
 export type AccountType = 'cash' | 'bank';
 export type CardColorTheme = 'blue' | 'red' | 'slate' | 'emerald' | 'amber' | 'violet';
 export type AvatarColor = 'emerald' | 'blue' | 'pink' | 'orange' | 'violet' | 'teal' | 'slate';
-export type PaymentMethod = 'card' | 'cash';
+export type PaymentMethod = 'card' | 'cash' | 'person';
 export type ExpenseEntryType = 'expense' | 'refund';
 export type TransactionType = 'income' | 'expense';
 export type CategoryType = 'expense' | 'income' | 'ledger_expense';
@@ -28,6 +28,7 @@ export type PageId =
   | 'people'
   | 'expenses'
   | 'income-expense'
+  | 'expense-analysis'
   | 'accounts'
   | 'installments'
   | 'recurring'
@@ -101,6 +102,7 @@ export interface Expense {
   paymentMethod: PaymentMethod;
   cardId: string;
   accountId: string;
+  payerPersonId?: string;
   personId: string;
   amount: number;
   pointsUsed: boolean;
@@ -226,10 +228,12 @@ export interface ComputedPersonMetrics {
   openingBalance: number;
   totalSpent: number;
   totalCollected: number;
+  totalPaidByPerson: number;
   remainingReceivable: number;
   transactionCount: number;
   periodSpent: number;
   periodCollected: number;
+  periodPaidByPerson: number;
   periodRemaining: number;
   periodTransactionCount: number;
 }

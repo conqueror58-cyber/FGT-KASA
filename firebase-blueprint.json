@@ -66,14 +66,15 @@
     },
     "Expense": {
       "title": "Expense",
-      "description": "Card or cash expense with optional points adjustment, installment split, and person assignment",
+      "description": "Card, cash, or person-funded expense with optional points adjustment, installment split, and person assignment",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "description": { "type": "string", "minLength": 1, "maxLength": 160 },
-        "paymentMethod": { "type": "string", "enum": ["card", "cash"] },
+        "paymentMethod": { "type": "string", "enum": ["card", "cash", "person"] },
         "cardId": { "type": "string", "minLength": 0, "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
         "accountId": { "type": "string", "minLength": 0, "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "payerPersonId": { "type": "string", "minLength": 0, "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
         "personId": { "type": "string", "minLength": 0, "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
         "amount": { "type": "number" },
         "pointsUsed": { "type": "boolean" },

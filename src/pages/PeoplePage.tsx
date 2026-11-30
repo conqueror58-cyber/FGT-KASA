@@ -1,5 +1,17 @@
 import React, { useMemo, useState } from 'react';
-import { Calendar, ChevronLeft, ChevronRight, FileDown, FileText, Pencil, Plus, Trash2, Users, X } from 'lucide-react';
+import {
+  Calendar,
+  ChevronLeft,
+  ChevronRight,
+  FileDown,
+  FileSpreadsheet,
+  FileText,
+  Pencil,
+  Plus,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
 import { useFinans } from '../context/FinansContext';
 import { AvatarColor, PeriodPreset, Person } from '../types/finance';
 import {
@@ -15,17 +27,19 @@ import {
   isMonthInPeriod,
 } from '../lib/format';
 import { exportPersonStatementPdf, PersonStatementExpenseRow } from '../lib/pdf';
+import { exportPersonStatementExcel } from '../lib/excel';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { PeriodSelector } from '../components/PeriodSelector';
 
-type StatementPeriodMode = PeriodPreset | 'custom_range';
+type StatementPeriodMode = PeriodPreset | 'custom_range' | 'date_range';
 
 const STATEMENT_PERIOD_OPTIONS: { value: StatementPeriodMode; label: string }[] = [
   { value: 'this_month', label: 'Bu ay' },
   { value: 'last_month', label: 'Geçen ay' },
   { value: 'last_3_months', label: 'Son 3 ay' },
   { value: 'this_year', label: 'Bu yıl' },
-  { value: 'custom_range', label: 'Dönem aralığı' },
+  { value: 'custom_range', label: 'Dönem aralığı (Ay)' },
+  { value: 'date_range', label: 'Tarih aralığı (Gün)' },
   { value: 'all_time', label: 'Tüm zamanlar' },
 ];
 
@@ -85,6 +99,8 @@ export function PeoplePage() {
   const [stmtAnchorMonth, setStmtAnchorMonth] = useState<string>(anchorMonth);
   const [stmtStartMonth, setStmtStartMonth] = useState<string>(() => addMonths(anchorMonth, -2));
   const [stmtEndMonth, setStmtEndMonth] = useState<string>(anchorMonth);
+  const [stmtStartDate, setStmtStartDate] = useState<string>(() => `${anchorMonth}-01`);
+  const [stmtEndDate, setStmtEndDate] = useState<string>(() => getTodayDateStr());
   const [exportingPdf, setExportingPdf] = useState(false);
 
   const [colAmount, setColAmount] = useState('');
@@ -130,6 +146,11 @@ export function PeoplePage() {
     setStmtStartMonth(addMonths(anchorMonth, -2));
     setStmtEndMonth(anchorMonth);
     const today = getTodayDateStr();
+    const [ay, am] = anchorMonth.split('-').map(Number);
+    const lastDayNum = ay && am ? new Date(ay, am, 0).getDate() : 28;
+    const anchorMonthEnd = `${anchorMonth}-${String(lastDayNum).padStart(2, '0')}`;
+    setStmtStartDate(`${anchorMonth}-01`);
+    setStmtEndDate(anchorMonth === today.slice(0, 7) ? today : anchorMonthEnd);
     setColDate(today);
     setColPeriodMonth(periodPreset === 'all_time' ? today.slice(0, 7) : anchorMonth);
     setColPeriodTouched(false);
@@ -171,6 +192,14 @@ export function PeoplePage() {
     return a <= b ? { start: a, end: b } : { start: b, end: a };
   }, [stmtStartMonth, stmtEndMonth, stmtAnchorMonth]);
 
+  const normalizedDateRange = useMemo(() => {
+    const fallbackStart = `${stmtAnchorMonth}-01`;
+    const fallbackEnd = getTodayDateStr();
+    const a = /^\d{4}-\d{2}-\d{2}$/.test(stmtStartDate) ? stmtStartDate : fallbackStart;
+    const b = /^\d{4}-\d{2}-\d{2}$/.test(stmtEndDate) ? stmtEndDate : fallbackEnd;
+    return a <= b ? { start: a, end: b } : { start: b, end: a };
+  }, [stmtStartDate, stmtEndDate, stmtAnchorMonth]);
+
   const statementPeriodLabel = useMemo(() => {
     if (stmtMode === 'custom_range') {
       if (normalizedRange.start === normalizedRange.end) {
@@ -178,8 +207,14 @@ export function PeoplePage() {
       }
       return `${formatMonthLabel(normalizedRange.start)} – ${formatMonthLabel(normalizedRange.end)}`;
     }
+    if (stmtMode === 'date_range') {
+      if (normalizedDateRange.start === normalizedDateRange.end) {
+        return formatDateTR(normalizedDateRange.start);
+      }
+      return `${formatDateTR(normalizedDateRange.start)} – ${formatDateTR(normalizedDateRange.end)}`;
+    }
     return getPeriodSubtitle(stmtMode, stmtAnchorMonth);
-  }, [stmtMode, stmtAnchorMonth, normalizedRange]);
+  }, [stmtMode, stmtAnchorMonth, normalizedRange, normalizedDateRange]);
 
   const statementData = useMemo(() => {
     if (!statementPerson) {
@@ -187,6 +222,7 @@ export function PeoplePage() {
         openingBalance: 0,
         expenseRows: [] as PersonStatementExpenseRow[],
         filteredCollections: [] as typeof collections,
+        personPaymentRows: [] as PersonStatementExpenseRow[],
         periodSpent: 0,
         periodCollected: 0,
         periodRemaining: 0,
@@ -202,13 +238,17 @@ export function PeoplePage() {
       if (stmtMode === 'custom_range') {
         return monthKey >= normalizedRange.start && monthKey <= normalizedRange.end;
       }
+      if (stmtMode === 'date_range') return true;
       return isMonthInPeriod(monthKey, stmtMode, stmtAnchorMonth);
     };
 
-    const resolvePaymentLabel = (exp: (typeof personExpenses)[number]) => {
+    const resolvePaymentLabel = (exp: (typeof expenses)[number]) => {
       if (exp.paymentMethod === 'cash') {
         const acc = exp.accountId ? accountMap.get(exp.accountId) : undefined;
         return acc ? `Nakit · ${acc.name}` : 'Nakit';
+      }
+      if (exp.paymentMethod === 'person') {
+        return 'Kişiler';
       }
       const card = exp.cardId ? cardMap.get(exp.cardId) : undefined;
       return card ? card.cardLabel : 'Kredi Kartı';
@@ -216,8 +256,13 @@ export function PeoplePage() {
 
     const expenseRows: PersonStatementExpenseRow[] = [];
     for (const exp of personExpenses) {
-      const slices = getExpenseInstallmentSlices(exp);
-      if (stmtMode === 'all_time') {
+      if (stmtMode === 'all_time' || stmtMode === 'date_range') {
+        if (
+          stmtMode === 'date_range' &&
+          (exp.date < normalizedDateRange.start || exp.date > normalizedDateRange.end)
+        ) {
+          continue;
+        }
         const effectiveTotal = getSignedExpenseAmount(exp);
         expenseRows.push({
           id: exp.id,
@@ -235,6 +280,7 @@ export function PeoplePage() {
           amount: effectiveTotal,
         });
       } else {
+        const slices = getExpenseInstallmentSlices(exp);
         for (const sl of slices) {
           if (!matchesStatementMonth(sl.dueMonth)) continue;
           expenseRows.push({
@@ -259,11 +305,68 @@ export function PeoplePage() {
     expenseRows.sort((a, b) => b.date.localeCompare(a.date));
 
     const filteredCollections = personCollections
-      .filter((c) => matchesStatementMonth(c.periodMonth || c.date.slice(0, 7)))
+      .filter((c) => {
+        if (stmtMode === 'date_range') {
+          return c.date >= normalizedDateRange.start && c.date <= normalizedDateRange.end;
+        }
+        return matchesStatementMonth(c.periodMonth || c.date.slice(0, 7));
+      })
       .sort((a, b) => b.date.localeCompare(a.date));
 
+    const personPaidExpenses = expenses.filter(
+      (e) => e.paymentMethod === 'person' && (e.payerPersonId || '') === statementPerson.id,
+    );
+    const personPaymentRows: PersonStatementExpenseRow[] = [];
+    for (const exp of personPaidExpenses) {
+      if (stmtMode === 'all_time' || stmtMode === 'date_range') {
+        if (
+          stmtMode === 'date_range' &&
+          (exp.date < normalizedDateRange.start || exp.date > normalizedDateRange.end)
+        ) {
+          continue;
+        }
+        const effectiveTotal = getSignedExpenseAmount(exp);
+        personPaymentRows.push({
+          id: `payer-${exp.id}`,
+          date: exp.date,
+          dueMonth: exp.dueMonth,
+          description: exp.description,
+          category: exp.category,
+          paymentLabel: `Kişiler · ${statementPerson.name}`,
+          installmentLabel:
+            exp.installmentCount > 1
+              ? `${exp.installmentCount} ${exp.entryType === 'refund' ? 'dönem iade' : 'taksit'}`
+              : exp.entryType === 'refund'
+              ? 'İade'
+              : 'Kişi Ödemesi',
+          amount: effectiveTotal,
+        });
+      } else {
+        const slices = getExpenseInstallmentSlices(exp);
+        for (const sl of slices) {
+          if (!matchesStatementMonth(sl.dueMonth)) continue;
+          personPaymentRows.push({
+            id: `payer-${exp.id}-slice-${sl.sliceIndex}`,
+            date: exp.date,
+            dueMonth: sl.dueMonth,
+            description: exp.description,
+            category: exp.category,
+            paymentLabel: `Kişiler · ${statementPerson.name}`,
+            installmentLabel:
+              sl.totalSlices > 1
+                ? `${sl.sliceIndex}/${sl.totalSlices} Kişi Ödemesi`
+                : 'Kişi Ödemesi',
+            amount: sl.amount,
+          });
+        }
+      }
+    }
+    personPaymentRows.sort((a, b) => b.date.localeCompare(a.date));
+
     const periodSpent = Number(expenseRows.reduce((s, r) => s + r.amount, 0).toFixed(2));
-    const periodCollected = Number(filteredCollections.reduce((s, c) => s + c.amount, 0).toFixed(2));
+    const periodCollectedRaw = Number(filteredCollections.reduce((s, c) => s + c.amount, 0).toFixed(2));
+    const periodPaidByPerson = Number(personPaymentRows.reduce((s, r) => s + r.amount, 0).toFixed(2));
+    const periodCollected = Number((periodCollectedRaw + periodPaidByPerson).toFixed(2));
     const periodRemaining = Number((periodSpent - periodCollected).toFixed(2));
 
     const totalSpent = personExpenses.reduce(
@@ -271,12 +374,19 @@ export function PeoplePage() {
       0,
     );
     const totalCollected = personCollections.reduce((sum, c) => sum + c.amount, 0);
-    const totalRemaining = Number((openingBal + totalSpent - totalCollected).toFixed(2));
+    const totalPaidByPerson = personPaidExpenses.reduce(
+      (sum, e) => sum + getSignedExpenseAmount(e),
+      0,
+    );
+    const totalRemaining = Number(
+      (openingBal + totalSpent - totalCollected - totalPaidByPerson).toFixed(2),
+    );
 
     return {
       openingBalance: Number(openingBal.toFixed(2)),
       expenseRows,
       filteredCollections,
+      personPaymentRows,
       periodSpent,
       periodCollected,
       periodRemaining,
@@ -289,6 +399,7 @@ export function PeoplePage() {
     stmtMode,
     stmtAnchorMonth,
     normalizedRange,
+    normalizedDateRange,
     accountMap,
     cardMap,
   ]);
@@ -322,12 +433,13 @@ export function PeoplePage() {
     try {
       await exportPersonStatementPdf({
         person: statementPerson,
-        preset: stmtMode === 'custom_range' ? 'this_month' : stmtMode,
+        preset: stmtMode === 'custom_range' || stmtMode === 'date_range' ? 'this_month' : stmtMode,
         anchorMonth: stmtAnchorMonth,
         periodLabelOverride: statementPeriodLabel,
         openingBalance: statementData.openingBalance,
         expenseRows: statementData.expenseRows,
         collections: statementData.filteredCollections,
+        personPayments: statementData.personPaymentRows,
         accounts,
         cards: creditCards,
         summary: {
@@ -342,6 +454,31 @@ export function PeoplePage() {
       pushToast('PDF oluşturulurken bir hata oluştu.', 'error');
     } finally {
       setExportingPdf(false);
+    }
+  };
+
+  const handleExportExcel = () => {
+    if (!statementPerson) return;
+    try {
+      exportPersonStatementExcel({
+        person: statementPerson,
+        periodLabel: statementPeriodLabel,
+        includeOpeningRow: stmtMode === 'all_time',
+        openingBalance: statementData.openingBalance,
+        expenseRows: statementData.expenseRows,
+        collections: statementData.filteredCollections,
+        personPayments: statementData.personPaymentRows,
+        accounts,
+        summary: {
+          periodSpent: statementData.periodSpent,
+          periodCollected: statementData.periodCollected,
+          periodRemaining: statementData.periodRemaining,
+          totalRemaining: statementData.totalRemaining,
+        },
+      });
+      pushToast('Kişi ekstresi Excel olarak indirildi.');
+    } catch {
+      pushToast('Excel oluşturulurken bir hata oluştu.', 'error');
     }
   };
 
@@ -403,6 +540,10 @@ export function PeoplePage() {
             const initial = person.name.trim().charAt(0).toLocaleUpperCase('tr-TR') || 'K';
             const displaySpent = isPeriodFiltered ? m?.periodSpent || 0 : m?.totalSpent || 0;
             const displayCollected = isPeriodFiltered ? m?.periodCollected || 0 : m?.totalCollected || 0;
+            const displayPaidByPerson = isPeriodFiltered
+              ? m?.periodPaidByPerson || 0
+              : m?.totalPaidByPerson || 0;
+            const displayCredit = Number((displayCollected + displayPaidByPerson).toFixed(2));
             const displayCount = isPeriodFiltered
               ? m?.periodTransactionCount || 0
               : m?.transactionCount || 0;
@@ -464,8 +605,13 @@ export function PeoplePage() {
                       {isPeriodFiltered ? 'Dönem Tahsilat' : 'Toplam Tahsilat'}
                     </div>
                     <div className="mt-1 text-sm font-bold font-mono-num text-emerald-500">
-                      {formatTRY(displayCollected)}
+                      {formatTRY(displayCredit)}
                     </div>
+                    {displayPaidByPerson !== 0 && (
+                      <div className="mt-0.5 text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
+                        Kişi ödemesi: {formatTRY(displayPaidByPerson)}
+                      </div>
+                    )}
                     {isPeriodFiltered && (
                       <div
                         className={`mt-0.5 text-[11px] font-mono-num ${
@@ -634,7 +780,7 @@ export function PeoplePage() {
                   {statementPerson.relation || 'Kişi bazlı dönemlik harcama ve tahsilat özeti'}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => openEditModal(statementPerson)}
@@ -642,6 +788,14 @@ export function PeoplePage() {
                 >
                   <Pencil className="h-3.5 w-3.5" />
                   Açılış Bakiyesi
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportExcel}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/30 bg-sky-500/10 hover:bg-sky-500/20 px-3.5 py-2 text-xs font-semibold text-sky-600 dark:text-sky-400 transition-colors"
+                >
+                  <FileSpreadsheet className="h-4 w-4" />
+                  Excel İndir
                 </button>
                 <button
                   type="button"
@@ -674,7 +828,11 @@ export function PeoplePage() {
                       setStmtMode(nextMode);
                       if (!colPeriodTouched && nextMode !== 'all_time') {
                         setColPeriodMonth(
-                          nextMode === 'custom_range' ? stmtEndMonth : stmtAnchorMonth,
+                          nextMode === 'custom_range'
+                            ? stmtEndMonth
+                            : nextMode === 'date_range'
+                              ? stmtEndDate.slice(0, 7)
+                              : stmtAnchorMonth,
                         );
                       }
                     }}
@@ -716,6 +874,37 @@ export function PeoplePage() {
                           }
                         }}
                         aria-label="Bitiş dönemi"
+                        className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#0c1322] px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100 dark:[color-scheme:dark]"
+                      />
+                    </div>
+                  </div>
+                ) : stmtMode === 'date_range' ? (
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs text-slate-500 dark:text-slate-400">Başlangıç:</span>
+                      <input
+                        type="date"
+                        value={stmtStartDate}
+                        onChange={(e) => {
+                          if (e.target.value) setStmtStartDate(e.target.value);
+                        }}
+                        aria-label="Başlangıç tarihi"
+                        className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#0c1322] px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100 dark:[color-scheme:dark]"
+                      />
+                    </div>
+                    <span className="text-slate-400 text-xs">–</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs text-slate-500 dark:text-slate-400">Bitiş:</span>
+                      <input
+                        type="date"
+                        value={stmtEndDate}
+                        onChange={(e) => {
+                          if (e.target.value) {
+                            setStmtEndDate(e.target.value);
+                            if (!colPeriodTouched) setColPeriodMonth(e.target.value.slice(0, 7));
+                          }
+                        }}
+                        aria-label="Bitiş tarihi"
                         className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#0c1322] px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100 dark:[color-scheme:dark]"
                       />
                     </div>
@@ -786,6 +975,9 @@ export function PeoplePage() {
                   </div>
                   <div className="mt-0.5 text-[11px] text-slate-400">
                     {statementData.filteredCollections.length} tahsilat
+                    {statementData.personPaymentRows.length > 0
+                      ? ` · ${statementData.personPaymentRows.length} kişi ödemesi`
+                      : ''}
                   </div>
                 </div>
 
@@ -942,14 +1134,16 @@ export function PeoplePage() {
                 </div>
               </form>
 
-              {/* Collections */}
+              {/* Collections & Person-Paid Expenses */}
               <div>
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
-                  Tahsilatlar ({statementData.filteredCollections.length})
+                  Tahsilatlar &amp; Kişi Ödemeleri (
+                  {statementData.filteredCollections.length + statementData.personPaymentRows.length})
                 </h3>
-                {statementData.filteredCollections.length === 0 ? (
+                {statementData.filteredCollections.length === 0 &&
+                statementData.personPaymentRows.length === 0 ? (
                   <p className="text-sm text-slate-500 dark:text-slate-400 py-3 text-center rounded-xl border border-dashed border-slate-200 dark:border-slate-800">
-                    Bu dönem için tahsilat kaydı bulunmuyor.
+                    Bu dönem için tahsilat veya kişi ödemesi bulunmuyor.
                   </p>
                 ) : (
                   <div className="space-y-2">
@@ -986,6 +1180,25 @@ export function PeoplePage() {
                         </div>
                       );
                     })}
+                    {statementData.personPaymentRows.map((pp) => (
+                      <div
+                        key={pp.id}
+                        className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-3.5 py-2.5 text-sm"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                            Kişi Ödemesi · {pp.description}
+                          </div>
+                          <div className="text-xs text-slate-500 dark:text-slate-400">
+                            {formatDateTR(pp.date)} · {pp.category} · {pp.installmentLabel} · Dönem:{' '}
+                            {formatMonthLabel(pp.dueMonth)}
+                          </div>
+                        </div>
+                        <span className="font-bold font-mono-num text-emerald-500 shrink-0">
+                          {pp.amount >= 0 ? `+${formatTRY(pp.amount)}` : formatTRY(pp.amount)}
+                        </span>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>

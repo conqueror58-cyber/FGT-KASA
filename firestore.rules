@@ -108,7 +108,7 @@ service cloud.firestore {
           'installmentCount', 'dueMonth', 'isPersonal', 'isPaid', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'description', 'paymentMethod', 'cardId', 'accountId', 'personId',
+          'ownerId', 'description', 'paymentMethod', 'cardId', 'accountId', 'payerPersonId', 'personId',
           'amount', 'pointsUsed', 'statementAmount', 'category', 'date',
           'installmentCount', 'dueMonth', 'isPersonal', 'isPaid', 'entryType', 'refundOfExpenseId',
           'createdAt', 'updatedAt'
@@ -116,9 +116,10 @@ service cloud.firestore {
         && data.ownerId == userId
         && data.ownerId == request.auth.uid
         && data.description is string && data.description.size() >= 1 && data.description.size() <= 160
-        && data.paymentMethod in ['card', 'cash']
+        && data.paymentMethod in ['card', 'cash', 'person']
         && isOptionalId(data.cardId)
         && isOptionalId(data.accountId)
+        && (!('payerPersonId' in data) || isOptionalId(data.payerPersonId))
         && isOptionalId(data.personId)
         && data.amount is number && data.amount > 0
         && data.pointsUsed is bool
@@ -343,7 +344,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'description', 'paymentMethod', 'cardId', 'accountId', 'personId',
+              'description', 'paymentMethod', 'cardId', 'accountId', 'payerPersonId', 'personId',
               'amount', 'pointsUsed', 'statementAmount', 'category', 'date',
               'installmentCount', 'dueMonth', 'isPersonal', 'isPaid',
               'entryType', 'refundOfExpenseId', 'updatedAt'

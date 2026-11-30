@@ -12,6 +12,7 @@ import { CreditCardsPage } from './pages/CreditCardsPage';
 import { PeoplePage } from './pages/PeoplePage';
 import { ExpensesPage } from './pages/ExpensesPage';
 import { IncomeExpensePage } from './pages/IncomeExpensePage';
+import { ExpenseAnalysisPage } from './pages/ExpenseAnalysisPage';
 import { AccountsPage } from './pages/AccountsPage';
 import { InstallmentsPage } from './pages/InstallmentsPage';
 import { RecurringPage } from './pages/RecurringPage';
@@ -67,6 +68,8 @@ function AppRouter() {
         return <ExpensesPage />;
       case 'income-expense':
         return <IncomeExpensePage />;
+      case 'expense-analysis':
+        return <ExpenseAnalysisPage />;
       case 'accounts':
         return <AccountsPage />;
       case 'installments':

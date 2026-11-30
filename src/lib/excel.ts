@@ -25,7 +25,7 @@ export function downloadExpensesTemplate(): void {
   const headers = [
     'Tarih (YYYY-AA-GG)',
     'Açıklama',
-    'Ödeme Şekli (Kart/Nakit)',
+    'Ödeme Şekli (Kart/Nakit/Kişi)',
     'Kart veya Hesap',
     'Kişi (Opsiyonel)',
     'Tutar',
@@ -129,10 +129,21 @@ export async function parseExpensesExcel(
     const amount = parseNum(row['Tutar'] ?? row['amount'] ?? 0);
     if (!description || amount <= 0) continue;
 
-    const methodRaw = String(row['Ödeme Şekli (Kart/Nakit)'] ?? row['Ödeme Şekli'] ?? row['paymentMethod'] ?? 'Kart')
+    const methodRaw = String(
+      row['Ödeme Şekli (Kart/Nakit/Kişi)'] ??
+        row['Ödeme Şekli (Kart/Nakit)'] ??
+        row['Ödeme Şekli'] ??
+        row['paymentMethod'] ??
+        'Kart',
+    )
       .trim()
       .toLocaleLowerCase('tr-TR');
-    const paymentMethod = methodRaw.includes('nakit') || methodRaw === 'cash' ? 'cash' : 'card';
+    const paymentMethod: Expense['paymentMethod'] =
+      methodRaw.includes('nakit') || methodRaw === 'cash'
+        ? 'cash'
+        : methodRaw.includes('kişi') || methodRaw.includes('kisi') || methodRaw === 'person'
+        ? 'person'
+        : 'card';
 
     const targetLabel = String(row['Kart veya Hesap'] ?? row['Kart'] ?? '').trim().toLocaleLowerCase('tr-TR');
     const matchedCard = cards.find(
@@ -141,6 +152,7 @@ export async function parseExpensesExcel(
         `${c.bankName} ${c.cardLabel}`.toLocaleLowerCase('tr-TR') === targetLabel,
     );
     const matchedAccount = accounts.find((a) => a.name.toLocaleLowerCase('tr-TR') === targetLabel);
+    const matchedPayerPerson = people.find((p) => p.name.toLocaleLowerCase('tr-TR') === targetLabel);
 
     const personLabel = String(row['Kişi (Opsiyonel)'] ?? row['Kişi'] ?? '').trim().toLocaleLowerCase('tr-TR');
     const matchedPerson = people.find((p) => p.name.toLocaleLowerCase('tr-TR') === personLabel);
@@ -162,6 +174,7 @@ export async function parseExpensesExcel(
       paymentMethod,
       cardId: paymentMethod === 'card' ? (matchedCard?.id ?? '') : '',
       accountId: paymentMethod === 'cash' ? (matchedAccount?.id ?? '') : '',
+      payerPersonId: paymentMethod === 'person' ? (matchedPayerPerson?.id ?? '') : '',
       personId: matchedPerson?.id ?? '',
       amount,
       pointsUsed,
@@ -307,9 +320,11 @@ export async function parseFullBackup(file: File): Promise<BackupBundle> {
     expenses: readSheet<Expense>('Harcamalar').map((e) => ({
       id: String(e.id),
       description: String(e.description || 'Harcama').slice(0, 160),
-      paymentMethod: e.paymentMethod === 'cash' ? 'cash' : 'card',
+      paymentMethod:
+        e.paymentMethod === 'cash' ? 'cash' : e.paymentMethod === 'person' ? 'person' : 'card',
       cardId: String(e.cardId || ''),
       accountId: String(e.accountId || ''),
+      payerPersonId: String(e.payerPersonId || ''),
       personId: String(e.personId || ''),
       amount: Math.max(0.01, Number(e.amount) || 1),
       pointsUsed: Boolean(e.pointsUsed),
@@ -437,6 +452,7 @@ export function exportExpensesToExcel(params: {
   const dataRows = sorted.map((e) => {
     const card = creditCards.find((c) => c.id === e.cardId);
     const acc = accounts.find((a) => a.id === e.accountId);
+    const payerPerson = e.payerPersonId ? people.find((p) => p.id === e.payerPersonId) : undefined;
     const person = people.find((p) => p.id === e.personId);
     const isRefund = e.entryType === 'refund';
     const signedAmt = getSignedExpenseAmount(e);
@@ -449,7 +465,9 @@ export function exportExpensesToExcel(params: {
         ? card
           ? `${card.bankName} · ${card.cardLabel}`
           : 'Kredi Kartı'
-        : acc?.name || 'Nakit';
+        : e.paymentMethod === 'cash'
+        ? acc?.name || 'Nakit'
+        : payerPerson?.name || 'Kişiler';
     const personLabel = person?.name || (e.isPersonal ? 'Bana Ait' : 'Ortak');
     const installmentLabel =
       e.installmentCount > 1
@@ -464,7 +482,11 @@ export function exportExpensesToExcel(params: {
       isRefund ? 'İade' : 'Harcama',
       e.description,
       e.category,
-      e.paymentMethod === 'card' ? 'Kredi Kartı' : 'Nakit / Hesap',
+      e.paymentMethod === 'card'
+        ? 'Kredi Kartı'
+        : e.paymentMethod === 'cash'
+        ? 'Nakit / Hesap'
+        : 'Kişiler',
       sourceLabel,
       personLabel,
       installmentLabel,
@@ -846,5 +868,280 @@ export function exportAllCardsMovementsToExcel(params: {
   XLSX.utils.book_append_sheet(wb, wsPay, 'Kart_Odemeleri');
 
   XLSX.writeFile(wb, `FinansTakip_Kart_Hareketleri_${selectedMonth}_${getTodayDateStr()}.xlsx`);
+}
+
+export interface PersonStatementExcelExpenseRow {
+  id: string;
+  date: string;
+  dueMonth: string;
+  description: string;
+  category: string;
+  paymentLabel: string;
+  installmentLabel: string;
+  amount: number;
+}
+
+function sanitizeExcelFileSlug(text: string): string {
+  return text
+    .trim()
+    .replace(/ğ/gi, 'g')
+    .replace(/ü/gi, 'u')
+    .replace(/ş/gi, 's')
+    .replace(/ı/g, 'i')
+    .replace(/İ/g, 'I')
+    .replace(/ö/gi, 'o')
+    .replace(/ç/gi, 'c')
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+export function exportPersonStatementExcel(params: {
+  person: Person;
+  periodLabel: string;
+  includeOpeningRow: boolean;
+  openingBalance: number;
+  expenseRows: PersonStatementExcelExpenseRow[];
+  collections: CollectionEntry[];
+  personPayments?: PersonStatementExcelExpenseRow[];
+  accounts: Account[];
+  summary: {
+    periodSpent: number;
+    periodCollected: number;
+    periodRemaining: number;
+    totalRemaining: number;
+  };
+}): void {
+  const {
+    person,
+    periodLabel,
+    includeOpeningRow,
+    openingBalance,
+    expenseRows,
+    collections,
+    personPayments = [],
+    accounts,
+    summary,
+  } = params;
+
+  const accountMap = new Map(accounts.map((a) => [a.id, a]));
+  const wb = XLSX.utils.book_new();
+
+  // Sheet 1: Cari_Ekstre (Chronological running balance ledger + summary header)
+  const datedEntries: Array<{
+    date: string;
+    periodMonth: string;
+    kind: 'debit' | 'credit';
+    description: string;
+    category: string;
+    paymentLabel: string;
+    installmentLabel: string;
+    debit: number;
+    credit: number;
+  }> = [
+    ...expenseRows.map((row) => ({
+      date: row.date,
+      periodMonth: row.dueMonth,
+      kind: row.amount < 0 ? ('credit' as const) : ('debit' as const),
+      description: row.description,
+      category: row.category,
+      paymentLabel: row.paymentLabel,
+      installmentLabel: row.installmentLabel,
+      debit: row.amount > 0 ? row.amount : 0,
+      credit: row.amount < 0 ? Math.abs(row.amount) : 0,
+    })),
+    ...collections.map((col) => {
+      const acc = col.accountId ? accountMap.get(col.accountId) : undefined;
+      return {
+        date: col.date,
+        periodMonth: col.periodMonth || col.date.slice(0, 7),
+        kind: 'credit' as const,
+        description: col.note || 'Tahsilat',
+        category: 'Tahsilat',
+        paymentLabel: acc ? acc.name : 'Hesap seçilmedi',
+        installmentLabel: 'Tahsilat',
+        debit: 0,
+        credit: col.amount,
+      };
+    }),
+    ...personPayments.map((pp) => ({
+      date: pp.date,
+      periodMonth: pp.dueMonth,
+      kind: pp.amount < 0 ? ('debit' as const) : ('credit' as const),
+      description: `Kişi Ödemesi · ${pp.description}`,
+      category: pp.category,
+      paymentLabel: pp.paymentLabel,
+      installmentLabel: pp.installmentLabel,
+      debit: pp.amount < 0 ? Math.abs(pp.amount) : 0,
+      credit: pp.amount > 0 ? pp.amount : 0,
+    })),
+  ];
+
+  datedEntries.sort((a, b) => {
+    const dateCmp = a.date.localeCompare(b.date);
+    if (dateCmp !== 0) return dateCmp;
+    if (a.kind !== b.kind) return a.kind === 'debit' ? -1 : 1;
+    return a.description.localeCompare(b.description, 'tr-TR');
+  });
+
+  const ledgerRaw: Array<{
+    dateLabel: string;
+    periodLabel: string;
+    description: string;
+    category: string;
+    paymentLabel: string;
+    installmentLabel: string;
+    debit: number;
+    credit: number;
+  }> = [];
+
+  if (includeOpeningRow && Math.abs(openingBalance) > 0.001) {
+    ledgerRaw.push({
+      dateLabel: 'Devir',
+      periodLabel: 'Açılış',
+      description: 'Açılış Bakiyesi (Devir)',
+      category: 'Açılış Bakiyesi',
+      paymentLabel: '-',
+      installmentLabel: 'Devir',
+      debit: openingBalance > 0 ? openingBalance : 0,
+      credit: openingBalance < 0 ? Math.abs(openingBalance) : 0,
+    });
+  }
+
+  for (const entry of datedEntries) {
+    ledgerRaw.push({
+      dateLabel: formatDateTR(entry.date),
+      periodLabel: formatMonthLabel(entry.periodMonth),
+      description: entry.description,
+      category: entry.category,
+      paymentLabel: entry.paymentLabel,
+      installmentLabel: entry.installmentLabel,
+      debit: entry.debit,
+      credit: entry.credit,
+    });
+  }
+
+  let runningBalance = 0;
+  const ledgerRows = ledgerRaw.map((row) => {
+    runningBalance = Number((runningBalance + row.debit - row.credit).toFixed(2));
+    return [
+      row.dateLabel,
+      row.periodLabel,
+      row.description,
+      row.category,
+      row.paymentLabel,
+      row.installmentLabel,
+      row.debit,
+      row.credit,
+      runningBalance,
+    ];
+  });
+
+  const totalDebit = Number(ledgerRaw.reduce((s, r) => s + r.debit, 0).toFixed(2));
+  const totalCredit = Number(ledgerRaw.reduce((s, r) => s + r.credit, 0).toFixed(2));
+
+  const ledgerHeaders = [
+    'Tarih',
+    'Dönem',
+    'Açıklama',
+    'Kategori',
+    'Ödeme / Hesap',
+    'Tür / Taksit',
+    'Borç (TL)',
+    'Alacak (TL)',
+    'Bakiye (TL)',
+  ];
+
+  const ledgerAoa: unknown[][] = [
+    ['Kişi', person.name, '', 'Dönem / Aralık', periodLabel],
+    ['Yakınlık / Rol', person.relation || '-', '', 'Oluşturma Tarihi', formatDateTR(getTodayDateStr())],
+    ['Dönem Harcama (TL)', summary.periodSpent, '', 'Dönem Tahsilat (TL)', summary.periodCollected],
+    ['Dönem Bakiyesi (TL)', summary.periodRemaining, '', 'Genel Kalan Alacak (TL)', summary.totalRemaining],
+    ...(Math.abs(openingBalance) > 0.001
+      ? [['Açılış Bakiyesi (TL)', openingBalance]]
+      : []),
+    [],
+    ledgerHeaders,
+    ...ledgerRows,
+    [],
+    ['', '', 'DÖNEM TOPLAMI', '', '', '', totalDebit, totalCredit, runningBalance],
+  ];
+
+  const wsLedger = XLSX.utils.aoa_to_sheet(ledgerAoa);
+  wsLedger['!cols'] = autoSizeColumns(ledgerAoa);
+  XLSX.utils.book_append_sheet(wb, wsLedger, 'Cari_Ekstre');
+
+  // Sheet 2: Harcamalar
+  const expHeaders = [
+    'Tarih',
+    'Dönem',
+    'Açıklama',
+    'Kategori',
+    'Ödeme Şekli',
+    'Taksit / Tür',
+    'Tutar (TL)',
+  ];
+  const expRows = [...expenseRows]
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .map((r) => [
+      formatDateTR(r.date),
+      formatMonthLabel(r.dueMonth),
+      r.description,
+      r.category,
+      r.paymentLabel,
+      r.installmentLabel,
+      r.amount,
+    ]);
+  const expAoa: unknown[][] = [
+    expHeaders,
+    ...expRows,
+    [],
+    ['', '', `TOPLAM (${expRows.length} kayıt)`, '', '', '', summary.periodSpent],
+  ];
+  const wsExp = XLSX.utils.aoa_to_sheet(expAoa);
+  wsExp['!cols'] = autoSizeColumns(expAoa);
+  XLSX.utils.book_append_sheet(wb, wsExp, 'Harcamalar');
+
+  // Sheet 3: Tahsilatlar
+  const colHeaders = ['Ödeme Tarihi', 'İlgili Dönem', 'Açıklama', 'Kaynak / Aktarılan Hesap', 'Tutar (TL)'];
+  const colRows = [
+    ...collections.map((c) => {
+      const acc = c.accountId ? accountMap.get(c.accountId) : undefined;
+      return {
+        sortDate: c.date,
+        row: [
+          formatDateTR(c.date),
+          formatMonthLabel(c.periodMonth || c.date.slice(0, 7)),
+          c.note || 'Tahsilat',
+          acc ? acc.name : 'Hesap seçilmedi',
+          c.amount,
+        ],
+      };
+    }),
+    ...personPayments.map((pp) => ({
+      sortDate: pp.date,
+      row: [
+        formatDateTR(pp.date),
+        formatMonthLabel(pp.dueMonth),
+        `Kişi Ödemesi · ${pp.description}`,
+        pp.paymentLabel,
+        pp.amount,
+      ],
+    })),
+  ]
+    .sort((a, b) => b.sortDate.localeCompare(a.sortDate))
+    .map((item) => item.row);
+  const colAoa: unknown[][] = [
+    colHeaders,
+    ...colRows,
+    [],
+    ['', '', `TOPLAM (${colRows.length} kayıt)`, '', summary.periodCollected],
+  ];
+  const wsCol = XLSX.utils.aoa_to_sheet(colAoa);
+  wsCol['!cols'] = autoSizeColumns(colAoa);
+  XLSX.utils.book_append_sheet(wb, wsCol, 'Tahsilatlar');
+
+  const personSlug = sanitizeExcelFileSlug(person.name) || 'Kisi';
+  const periodSlug = sanitizeExcelFileSlug(periodLabel) || 'Ekstre';
+  XLSX.writeFile(wb, `${personSlug}_Ekstre_${periodSlug}.xlsx`);
 }
 

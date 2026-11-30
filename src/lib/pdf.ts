@@ -37,6 +37,7 @@ export interface ExportPersonStatementPdfParams {
   openingBalance?: number;
   expenseRows: PersonStatementExpenseRow[];
   collections: CollectionEntry[];
+  personPayments?: PersonStatementExpenseRow[];
   accounts: Account[];
   cards?: CreditCard[];
   summary: {
@@ -109,6 +110,7 @@ export async function exportPersonStatementPdf(
     openingBalance: openingBalanceProp,
     expenseRows,
     collections,
+    personPayments = [],
     summary,
   } = params;
   const openingBalance = Number(openingBalanceProp ?? person.openingBalance ?? 0) || 0;
@@ -204,6 +206,14 @@ export async function exportPersonStatementPdf(
       description: col.note || 'Tahsilat',
       debit: 0,
       credit: col.amount,
+    })),
+    ...personPayments.map((pp) => ({
+      date: pp.date,
+      periodMonth: pp.dueMonth,
+      kind: pp.amount < 0 ? ('debit' as const) : ('credit' as const),
+      description: `Kişi Ödemesi · ${pp.description}`,
+      debit: pp.amount < 0 ? Math.abs(pp.amount) : 0,
+      credit: pp.amount > 0 ? pp.amount : 0,
     })),
   ];
 
@@ -522,13 +532,18 @@ export async function exportExpensesPdf(params: {
     }
     const card = creditCards.find((c) => c.id === e.cardId);
     const acc = accounts.find((a) => a.id === e.accountId);
+    const payerPerson = e.payerPersonId ? people.find((p) => p.id === e.payerPersonId) : undefined;
     const person = people.find((p) => p.id === e.personId);
     const sourceLabel =
       e.paymentMethod === 'card'
         ? card
           ? card.cardLabel
           : 'Kredi Kartı'
-        : acc?.name || 'Nakit';
+        : e.paymentMethod === 'cash'
+        ? acc?.name || 'Nakit'
+        : payerPerson
+        ? `Kişiler · ${payerPerson.name}`
+        : 'Kişiler';
     const personLabel = person?.name || (e.isPersonal ? 'Bana Ait' : 'Ortak');
     const instLabel =
       e.installmentCount > 1

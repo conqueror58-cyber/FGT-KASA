@@ -34,6 +34,7 @@ import {
   LedgerDisplayItem,
   MonthlyBudgetSettings,
   PageId,
+  PaymentMethod,
   PeriodPreset,
   Person,
   ProcessRecurringOptions,
@@ -229,6 +230,7 @@ const VALID_PAGES: PageId[] = [
   'people',
   'expenses',
   'income-expense',
+  'expense-analysis',
   'accounts',
   'installments',
   'recurring',
@@ -589,16 +591,39 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
         .filter((c) => isMonthInPeriod(c.periodMonth || c.date.slice(0, 7), periodPreset, anchorMonth))
         .reduce((sum, c) => sum + c.amount, 0);
 
+      const personPaidExpenses = expenses.filter(
+        (e) => e.paymentMethod === 'person' && (e.payerPersonId || '') === person.id,
+      );
+      const totalPaidByPerson = personPaidExpenses.reduce(
+        (sum, e) => sum + getSignedExpenseAmount(e),
+        0,
+      );
+      let periodPaidByPerson = 0;
+      for (const exp of personPaidExpenses) {
+        const slices = getExpenseInstallmentSlices(exp).filter((s) =>
+          isMonthInPeriod(s.dueMonth, periodPreset, anchorMonth),
+        );
+        if (slices.length > 0) {
+          periodPaidByPerson += slices.reduce((s, sl) => s + sl.amount, 0);
+        }
+      }
+
       result[person.id] = {
         person,
         openingBalance: Number(openingBalance.toFixed(2)),
         totalSpent: Number(totalSpent.toFixed(2)),
         totalCollected: Number(totalCollected.toFixed(2)),
-        remainingReceivable: Number((openingBalance + totalSpent - totalCollected).toFixed(2)),
+        totalPaidByPerson: Number(totalPaidByPerson.toFixed(2)),
+        remainingReceivable: Number(
+          (openingBalance + totalSpent - totalCollected - totalPaidByPerson).toFixed(2),
+        ),
         transactionCount: personExpenses.length,
         periodSpent: Number(periodSpent.toFixed(2)),
         periodCollected: Number(periodCollected.toFixed(2)),
-        periodRemaining: Number((periodSpent - periodCollected).toFixed(2)),
+        periodPaidByPerson: Number(periodPaidByPerson.toFixed(2)),
+        periodRemaining: Number(
+          (periodSpent - periodCollected - periodPaidByPerson).toFixed(2),
+        ),
         periodTransactionCount,
       };
     }
@@ -987,12 +1012,20 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
         data.refundOfExpenseId ?? existingExpense?.refundOfExpenseId ?? '',
       );
 
+      const normalizedMethod: PaymentMethod =
+        data.paymentMethod === 'cash'
+          ? 'cash'
+          : data.paymentMethod === 'person'
+          ? 'person'
+          : 'card';
+
       const payload = {
         ownerId: uid,
         description: clampStr(data.description, BLUEPRINT_LIMITS.descriptionMax, 'Harcama'),
-        paymentMethod: data.paymentMethod === 'cash' ? 'cash' : 'card',
-        cardId: data.paymentMethod === 'card' ? sanitizeId(data.cardId) : '',
-        accountId: data.paymentMethod === 'cash' ? sanitizeId(data.accountId) : '',
+        paymentMethod: normalizedMethod,
+        cardId: normalizedMethod === 'card' ? sanitizeId(data.cardId) : '',
+        accountId: normalizedMethod === 'cash' ? sanitizeId(data.accountId) : '',
+        payerPersonId: normalizedMethod === 'person' ? sanitizeId(data.payerPersonId || '') : '',
         personId: sanitizeId(data.personId),
         amount,
         pointsUsed,
@@ -1021,9 +1054,10 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
             id,
             ownerId: uid,
             description: payload.description,
-            paymentMethod: payload.paymentMethod as 'card' | 'cash',
+            paymentMethod: payload.paymentMethod,
             cardId: payload.cardId,
             accountId: payload.accountId,
+            payerPersonId: payload.payerPersonId,
             personId: payload.personId,
             amount: payload.amount,
             pointsUsed: payload.pointsUsed,
@@ -1094,6 +1128,17 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
 
       let allocatedStatement = 0;
 
+      const splitPaymentMethod: PaymentMethod =
+        baseData.paymentMethod === 'cash'
+          ? 'cash'
+          : baseData.paymentMethod === 'person'
+          ? 'person'
+          : 'card';
+      const splitCardId = splitPaymentMethod === 'card' ? sanitizeId(baseData.cardId) : '';
+      const splitAccountId = splitPaymentMethod === 'cash' ? sanitizeId(baseData.accountId) : '';
+      const splitPayerPersonId =
+        splitPaymentMethod === 'person' ? sanitizeId(baseData.payerPersonId || '') : '';
+
       entries.forEach((entry, idx) => {
         const isLast = idx === entries.length - 1;
         const entryStatement = pointsUsed
@@ -1113,9 +1158,10 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
         batch.set(doc(db, `users/${uid}/expenses/${id}`), {
           ownerId: uid,
           description: desc,
-          paymentMethod: baseData.paymentMethod === 'cash' ? 'cash' : 'card',
-          cardId: baseData.paymentMethod === 'card' ? sanitizeId(baseData.cardId) : '',
-          accountId: baseData.paymentMethod === 'cash' ? sanitizeId(baseData.accountId) : '',
+          paymentMethod: splitPaymentMethod,
+          cardId: splitCardId,
+          accountId: splitAccountId,
+          payerPersonId: splitPayerPersonId,
           personId: entry.personId,
           amount: entry.amount,
           pointsUsed,
@@ -1147,9 +1193,10 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
           id: `sim-${idx}-${Date.now()}`,
           ownerId: uid,
           description: baseData.description,
-          paymentMethod: baseData.paymentMethod === 'cash' ? 'cash' : 'card',
-          cardId: baseData.cardId,
-          accountId: baseData.accountId,
+          paymentMethod: splitPaymentMethod,
+          cardId: splitCardId,
+          accountId: splitAccountId,
+          payerPersonId: splitPayerPersonId,
           personId: entry.personId,
           amount: entry.amount,
           pointsUsed,
@@ -1200,6 +1247,13 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
         ? refundData.dueMonth
         : getCurrentMonthKey();
 
+      const origMethod: PaymentMethod =
+        originalExpense.paymentMethod === 'cash'
+          ? 'cash'
+          : originalExpense.paymentMethod === 'person'
+          ? 'person'
+          : 'card';
+
       try {
         await setDoc(doc(db, path), {
           ownerId: uid,
@@ -1208,9 +1262,11 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
             BLUEPRINT_LIMITS.descriptionMax,
             `İade: ${originalExpense.description}`,
           ),
-          paymentMethod: originalExpense.paymentMethod === 'cash' ? 'cash' : 'card',
-          cardId: originalExpense.paymentMethod === 'card' ? sanitizeId(originalExpense.cardId) : '',
-          accountId: originalExpense.paymentMethod === 'cash' ? sanitizeId(originalExpense.accountId) : '',
+          paymentMethod: origMethod,
+          cardId: origMethod === 'card' ? sanitizeId(originalExpense.cardId) : '',
+          accountId: origMethod === 'cash' ? sanitizeId(originalExpense.accountId) : '',
+          payerPersonId:
+            origMethod === 'person' ? sanitizeId(originalExpense.payerPersonId || '') : '',
           personId: sanitizeId(originalExpense.personId),
           amount,
           pointsUsed: false,
@@ -1248,12 +1304,20 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
         for (const item of chunk) {
           const id = generateDocId();
           const amount = Math.max(0.01, Number(item.amount) || 0.01);
+          const itemMethod: PaymentMethod =
+            item.paymentMethod === 'cash'
+              ? 'cash'
+              : item.paymentMethod === 'person'
+              ? 'person'
+              : 'card';
           batch.set(doc(db, `users/${uid}/expenses/${id}`), {
             ownerId: uid,
             description: clampStr(item.description, BLUEPRINT_LIMITS.descriptionMax, 'Harcama'),
-            paymentMethod: item.paymentMethod === 'cash' ? 'cash' : 'card',
-            cardId: item.paymentMethod === 'card' ? sanitizeId(item.cardId) : '',
-            accountId: item.paymentMethod === 'cash' ? sanitizeId(item.accountId) : '',
+            paymentMethod: itemMethod,
+            cardId: itemMethod === 'card' ? sanitizeId(item.cardId) : '',
+            accountId: itemMethod === 'cash' ? sanitizeId(item.accountId) : '',
+            payerPersonId:
+              itemMethod === 'person' ? sanitizeId(item.payerPersonId || '') : '',
             personId: sanitizeId(item.personId),
             amount,
             pointsUsed: Boolean(item.pointsUsed),
@@ -1949,6 +2013,7 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
           paymentMethod: (isCard ? 'card' : 'cash') as 'card' | 'cash',
           cardId: isCard ? targetCardId : '',
           accountId: isCard ? '' : targetAccountId,
+          payerPersonId: '',
           personId: '',
           amount: finalAmount,
           pointsUsed: false,

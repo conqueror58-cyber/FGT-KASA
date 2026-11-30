@@ -156,13 +156,19 @@ export async function parseJsonBackup(file: File): Promise<BackupBundle> {
     const date = normalizeDate(e.date);
     const amount = Math.max(0.01, Number(e.amount) || 1);
     const pointsUsed = Boolean(e.pointsUsed);
-    const paymentMethod = e.paymentMethod === 'cash' ? 'cash' : 'card';
+    const paymentMethod: Expense['paymentMethod'] =
+      e.paymentMethod === 'cash'
+        ? 'cash'
+        : e.paymentMethod === 'person'
+        ? 'person'
+        : 'card';
     return {
       id: sanitizeId(e.id),
       description: String(e.description ?? 'Harcama').trim().slice(0, 160) || 'Harcama',
-      paymentMethod: paymentMethod as Expense['paymentMethod'],
+      paymentMethod,
       cardId: paymentMethod === 'card' ? sanitizeId(e.cardId) : '',
       accountId: paymentMethod === 'cash' ? sanitizeId(e.accountId) : '',
+      payerPersonId: paymentMethod === 'person' ? sanitizeId(e.payerPersonId) : '',
       personId: sanitizeId(e.personId),
       amount,
       pointsUsed,

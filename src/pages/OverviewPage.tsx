@@ -110,7 +110,10 @@ export function OverviewPage() {
   const personReceivableStats = useMemo(() => {
     const metrics = Object.values(personMetricsMap);
     const remaining = metrics.reduce((sum, m) => sum + m.remainingReceivable, 0);
-    const periodCollected = metrics.reduce((sum, m) => sum + m.periodCollected, 0);
+    const periodCollected = metrics.reduce(
+      (sum, m) => sum + m.periodCollected + m.periodPaidByPerson,
+      0,
+    );
     return { remaining, periodCollected };
   }, [personMetricsMap]);
 

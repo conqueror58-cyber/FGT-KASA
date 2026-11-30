@@ -74,6 +74,12 @@ export function RefundExpenseModal({ expense, onClose }: RefundExpenseModalProps
     [expense, creditCards],
   );
 
+  const payerPerson = useMemo(
+    () =>
+      expense?.payerPersonId ? people.find((p) => p.id === expense.payerPersonId) : undefined,
+    [expense, people],
+  );
+
   const person = useMemo(
     () => (expense?.personId ? people.find((p) => p.id === expense.personId) : undefined),
     [expense, people],
@@ -275,7 +281,14 @@ export function RefundExpenseModal({ expense, onClose }: RefundExpenseModalProps
                 {expense.description}
               </div>
               <div className="mt-0.5 text-slate-500 dark:text-slate-400">
-                {formatDateTR(expense.date)} · {card?.cardLabel || 'Kredi Kartı'}
+                {formatDateTR(expense.date)} ·{' '}
+                {expense.paymentMethod === 'person'
+                  ? payerPerson
+                    ? `Kişiler · ${payerPerson.name}`
+                    : 'Kişiler'
+                  : expense.paymentMethod === 'cash'
+                  ? 'Nakit'
+                  : card?.cardLabel || 'Kredi Kartı'}
                 {person ? ` · ${person.name}` : expense.isPersonal ? ' · Bana ait' : ''}
               </div>
             </div>

@@ -12,6 +12,7 @@ import {
   Split,
   Trash2,
   Upload,
+  Users,
   Wallet,
   X,
 } from 'lucide-react';
@@ -57,7 +58,7 @@ export function ExpensesPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [searchText, setSearchText] = useState('');
-  const [filterMethod, setFilterMethod] = useState<'all' | 'card' | 'cash'>('all');
+  const [filterMethod, setFilterMethod] = useState<'all' | 'card' | 'cash' | 'person'>('all');
   const [filterPersonId, setFilterPersonId] = useState<string>('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
@@ -68,6 +69,7 @@ export function ExpensesPage() {
   const [description, setDescription] = useState('');
   const [cardId, setCardId] = useState('');
   const [accountId, setAccountId] = useState('');
+  const [payerPersonId, setPayerPersonId] = useState('');
   const [personId, setPersonId] = useState('');
   const [amount, setAmount] = useState('');
   const [category, setCategory] = useState('Diğer');
@@ -130,13 +132,15 @@ export function ExpensesPage() {
       }
       if (q) {
         const cardName = creditCards.find((c) => c.id === e.cardId)?.cardLabel || '';
+        const accountName = accounts.find((a) => a.id === e.accountId)?.name || '';
+        const payerName = people.find((p) => p.id === e.payerPersonId)?.name || '';
         const personName = people.find((p) => p.id === e.personId)?.name || '';
-        const hay = `${e.description} ${e.category} ${cardName} ${personName}`.toLocaleLowerCase('tr-TR');
+        const hay = `${e.description} ${e.category} ${cardName} ${accountName} ${payerName} ${personName}`.toLocaleLowerCase('tr-TR');
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [expenses, searchText, filterMethod, filterPersonId, creditCards, people]);
+  }, [expenses, searchText, filterMethod, filterPersonId, creditCards, accounts, people]);
 
   const defaultCardId = useMemo(() => {
     const k3614 = creditCards.find((c) => {
@@ -194,6 +198,7 @@ export function ExpensesPage() {
     setDescFocused(false);
     setCardId(defaultCardId);
     setAccountId(accounts[0]?.id || '');
+    setPayerPersonId(people[0]?.id || '');
     setPersonId('');
     setAmount('');
     setCategory(expenseCategories[0] || 'Diğer');
@@ -218,6 +223,7 @@ export function ExpensesPage() {
     setDescFocused(false);
     setCardId(exp.cardId);
     setAccountId(exp.accountId);
+    setPayerPersonId(exp.payerPersonId || '');
     setPersonId(exp.personId);
     setAmount(String(exp.amount));
     setCategory(exp.category);
@@ -247,6 +253,12 @@ export function ExpensesPage() {
       if (!editingExpense && !dueMonthTouched) {
         setDueMonth(computeSuggestedDueMonth(nextCard, date));
       }
+    } else if (sug.paymentMethod === 'person') {
+      const nextPayer =
+        sug.payerPersonId && people.some((p) => p.id === sug.payerPersonId)
+          ? sug.payerPersonId
+          : people[0]?.id || '';
+      setPayerPersonId(nextPayer);
     } else if (sug.accountId && accounts.some((a) => a.id === sug.accountId)) {
       setAccountId(sug.accountId);
     }
@@ -343,6 +355,16 @@ export function ExpensesPage() {
       pushToast('Lütfen bir kredi kartı seçin.', 'error');
       return;
     }
+    if (paymentMethod === 'person') {
+      if (people.length === 0) {
+        pushToast('Kişiler üzerinden ödeme için önce Kişiler sayfasından kişi ekleyin.', 'error');
+        return;
+      }
+      if (!payerPersonId) {
+        pushToast('Lütfen ödemeyi yapan kişiyi seçin.', 'error');
+        return;
+      }
+    }
 
     const effectiveStatement = pointsUsed ? Math.max(0, Number(statementAmount) || 0) : numericAmount;
 
@@ -377,6 +399,7 @@ export function ExpensesPage() {
             paymentMethod,
             cardId: paymentMethod === 'card' ? cardId : '',
             accountId: paymentMethod === 'cash' ? accountId : '',
+            payerPersonId: paymentMethod === 'person' ? payerPersonId : '',
             amount: numericAmount,
             pointsUsed,
             statementAmount: effectiveStatement,
@@ -405,6 +428,7 @@ export function ExpensesPage() {
           paymentMethod,
           cardId: paymentMethod === 'card' ? cardId : '',
           accountId: paymentMethod === 'cash' ? accountId : '',
+          payerPersonId: paymentMethod === 'person' ? payerPersonId : '',
           personId,
           amount: numericAmount,
           pointsUsed,
@@ -593,12 +617,13 @@ export function ExpensesPage() {
 
         <select
           value={filterMethod}
-          onChange={(e) => setFilterMethod(e.target.value as 'all' | 'card' | 'cash')}
+          onChange={(e) => setFilterMethod(e.target.value as 'all' | 'card' | 'cash' | 'person')}
           className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
         >
           <option value="all">Tüm Ödeme Şekilleri</option>
           <option value="card">Kredi Kartı</option>
           <option value="cash">Nakit / Hesap</option>
+          <option value="person">Kişiler</option>
         </select>
 
         <select
@@ -683,6 +708,9 @@ export function ExpensesPage() {
             {filteredExpenses.map((exp) => {
               const card = creditCards.find((c) => c.id === exp.cardId);
               const account = accounts.find((a) => a.id === exp.accountId);
+              const payerPerson = exp.payerPersonId
+                ? people.find((p) => p.id === exp.payerPersonId)
+                : undefined;
               const person = people.find((p) => p.id === exp.personId);
               const effectiveAmt = exp.pointsUsed ? exp.statementAmount : exp.amount;
               const isRefund = exp.entryType === 'refund';
@@ -731,7 +759,11 @@ export function ExpensesPage() {
                         <span>
                           {exp.paymentMethod === 'card'
                             ? card?.cardLabel || 'Kredi Kartı'
-                            : account?.name || 'Nakit'}
+                            : exp.paymentMethod === 'cash'
+                            ? account?.name || 'Nakit'
+                            : payerPerson
+                            ? `Kişiler · ${payerPerson.name}`
+                            : 'Kişiler'}
                         </span>
                         <span>·</span>
                         <span>{exp.category}</span>
@@ -842,33 +874,50 @@ export function ExpensesPage() {
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
                   Ödeme Şekli
                 </label>
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-3 gap-2">
                   <button
                     type="button"
                     onClick={() => {
                       setPaymentMethod('card');
                       if (!cardId && defaultCardId) setCardId(defaultCardId);
                     }}
-                    className={`flex items-center justify-center gap-2 rounded-xl border py-2 text-sm font-medium transition-colors ${
+                    className={`flex items-center justify-center gap-1.5 rounded-xl border py-2 px-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
                       paymentMethod === 'card'
                         ? 'border-emerald-500 bg-emerald-500/10 text-emerald-500'
                         : 'border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300'
                     }`}
                   >
-                    <CreditCardIcon className="h-4 w-4" />
+                    <CreditCardIcon className="h-4 w-4 shrink-0" />
                     Kredi Kartı
                   </button>
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('cash')}
-                    className={`flex items-center justify-center gap-2 rounded-xl border py-2 text-sm font-medium transition-colors ${
+                    className={`flex items-center justify-center gap-1.5 rounded-xl border py-2 px-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
                       paymentMethod === 'cash'
                         ? 'border-emerald-500 bg-emerald-500/10 text-emerald-500'
                         : 'border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300'
                     }`}
                   >
-                    <Wallet className="h-4 w-4" />
+                    <Wallet className="h-4 w-4 shrink-0" />
                     Nakit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPaymentMethod('person');
+                      if (!payerPersonId && people[0]?.id) {
+                        setPayerPersonId(people[0].id);
+                      }
+                    }}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl border py-2 px-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                      paymentMethod === 'person'
+                        ? 'border-emerald-500 bg-emerald-500/10 text-emerald-500'
+                        : 'border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <Users className="h-4 w-4 shrink-0" />
+                    Kişiler
                   </button>
                 </div>
               </div>
@@ -913,6 +962,9 @@ export function ExpensesPage() {
                       const sugCard = sug.cardId
                         ? creditCards.find((c) => c.id === sug.cardId)
                         : undefined;
+                      const sugPayer = sug.payerPersonId
+                        ? people.find((p) => p.id === sug.payerPersonId)
+                        : undefined;
                       const sugPerson = sug.personId
                         ? people.find((p) => p.id === sug.personId)
                         : undefined;
@@ -932,7 +984,11 @@ export function ExpensesPage() {
                             </div>
                             <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                               {sug.category}
-                              {sugCard ? ` · ${sugCard.cardLabel}` : ''}
+                              {sugCard
+                                ? ` · ${sugCard.cardLabel}`
+                                : sug.paymentMethod === 'person'
+                                ? ` · ${sugPayer ? sugPayer.name : 'Kişiler'}`
+                                : ''}
                               {sugPerson ? ` · ${sugPerson.name}` : ''}
                               {sug.installmentCount > 1 ? ` · ${sug.installmentCount} taksit` : ''}
                             </div>
@@ -947,7 +1003,7 @@ export function ExpensesPage() {
                 )}
               </div>
 
-              {/* 4. Kart - Kategori */}
+              {/* 4. Kart / Hesap / Ödeyen Kişi - Kategori */}
               <div className="grid grid-cols-2 gap-3">
                 {paymentMethod === 'card' ? (
                   <div>
@@ -967,7 +1023,7 @@ export function ExpensesPage() {
                       ))}
                     </select>
                   </div>
-                ) : (
+                ) : paymentMethod === 'cash' ? (
                   <div>
                     <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
                       Hesap
@@ -983,6 +1039,30 @@ export function ExpensesPage() {
                           {a.name} ({a.type === 'cash' ? 'Kasa' : 'Banka'})
                         </option>
                       ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                      Ödeyen Kişi
+                    </label>
+                    <select
+                      value={payerPersonId}
+                      onChange={(e) => setPayerPersonId(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                    >
+                      {people.length === 0 ? (
+                        <option value="">Henüz kişi eklenmedi</option>
+                      ) : (
+                        <>
+                          <option value="">Kişi seçin...</option>
+                          {people.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name}
+                            </option>
+                          ))}
+                        </>
+                      )}
                     </select>
                   </div>
                 )}
