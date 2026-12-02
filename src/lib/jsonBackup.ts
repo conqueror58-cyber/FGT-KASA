@@ -156,6 +156,12 @@ export async function parseJsonBackup(file: File): Promise<BackupBundle> {
     const date = normalizeDate(e.date);
     const amount = Math.max(0.01, Number(e.amount) || 1);
     const pointsUsed = Boolean(e.pointsUsed);
+    const installmentCount = Math.min(60, Math.max(1, Math.round(Number(e.installmentCount) || 1)));
+    const rawCustom = Array.isArray(e.installmentAmounts) ? e.installmentAmounts : [];
+    const installmentAmounts =
+      installmentCount > 1 && rawCustom.length === installmentCount
+        ? rawCustom.map((v) => Math.max(0, Number((Number(v) || 0).toFixed(2))))
+        : [];
     const paymentMethod: Expense['paymentMethod'] =
       e.paymentMethod === 'cash'
         ? 'cash'
@@ -175,7 +181,8 @@ export async function parseJsonBackup(file: File): Promise<BackupBundle> {
       statementAmount: pointsUsed ? Math.max(0, Number(e.statementAmount) || 0) : amount,
       category: String(e.category ?? 'Diğer').trim().slice(0, 60) || 'Diğer',
       date,
-      installmentCount: Math.min(60, Math.max(1, Math.round(Number(e.installmentCount) || 1))),
+      installmentCount,
+      installmentAmounts,
       dueMonth: normalizeMonth(e.dueMonth, date),
       isPersonal: Boolean(e.isPersonal),
       isPaid: Boolean(e.isPaid),

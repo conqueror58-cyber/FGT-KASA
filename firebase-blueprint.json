@@ -82,6 +82,10 @@
         "category": { "type": "string", "minLength": 1, "maxLength": 60 },
         "date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
         "installmentCount": { "type": "integer" },
+        "installmentAmounts": {
+          "type": "array",
+          "description": "Optional custom per-installment amounts matching installmentCount (up to 60 entries)"
+        },
         "dueMonth": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^\\d{4}-\\d{2}$" },
         "isPersonal": { "type": "boolean" },
         "isPaid": { "type": "boolean" },

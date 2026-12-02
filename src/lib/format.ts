@@ -161,17 +161,32 @@ export function getSignedExpenseAmount(
   return expense.entryType === 'refund' ? -raw : raw;
 }
 
+export function buildEqualInstallmentAmounts(total: number, count: number): number[] {
+  const safeCount = Math.min(60, Math.max(1, Math.round(count) || 1));
+  const safeTotal = Math.max(0, Number(total) || 0);
+  const perSliceRaw = Math.floor((safeTotal / safeCount) * 100) / 100;
+  const remainder = Number((safeTotal - perSliceRaw * safeCount).toFixed(2));
+  return Array.from({ length: safeCount }, (_, i) =>
+    i === 0 ? Number((perSliceRaw + remainder).toFixed(2)) : perSliceRaw,
+  );
+}
+
 export function getExpenseInstallmentSlices(expense: Expense): ExpenseInstallmentSlice[] {
   const count = Math.max(1, expense.installmentCount || 1);
   const sign = expense.entryType === 'refund' ? -1 : 1;
   const baseTotal = expense.pointsUsed ? expense.statementAmount : expense.amount;
-  const perSliceRaw = Math.floor((baseTotal / count) * 100) / 100;
-  const remainder = Number((baseTotal - perSliceRaw * count).toFixed(2));
+  const hasCustomAmounts =
+    count > 1 &&
+    Array.isArray(expense.installmentAmounts) &&
+    expense.installmentAmounts.length === count;
+  const amounts = hasCustomAmounts
+    ? expense.installmentAmounts!.map((v) => Math.max(0, Number((Number(v) || 0).toFixed(2))))
+    : buildEqualInstallmentAmounts(baseTotal, count);
 
   const slices: ExpenseInstallmentSlice[] = [];
   for (let i = 0; i < count; i++) {
     const dueMonth = addMonths(expense.dueMonth, i);
-    const absSliceAmount = i === 0 ? Number((perSliceRaw + remainder).toFixed(2)) : perSliceRaw;
+    const absSliceAmount = amounts[i] ?? 0;
     const sliceAmount = Number((absSliceAmount * sign).toFixed(2));
     const day = expense.date.slice(8, 10) || '01';
     slices.push({

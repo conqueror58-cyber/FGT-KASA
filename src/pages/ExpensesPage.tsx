@@ -20,8 +20,10 @@ import { useFinans } from '../context/FinansContext';
 import { Expense, PaymentMethod } from '../types/finance';
 import {
   addMonths,
+  buildEqualInstallmentAmounts,
   formatDateTR,
   formatMonthLabel,
+  formatMonthShort,
   formatTRY,
   getCurrentMonthKey,
   getMonthOptions,
@@ -77,6 +79,8 @@ export function ExpensesPage() {
   const [statementAmount, setStatementAmount] = useState('');
   const [date, setDate] = useState(getTodayDateStr());
   const [installmentCount, setInstallmentCount] = useState('1');
+  const [customInstallmentsEnabled, setCustomInstallmentsEnabled] = useState(false);
+  const [customInstallments, setCustomInstallments] = useState<string[]>([]);
   const [dueMonth, setDueMonth] = useState(getCurrentMonthKey());
   const [isPersonal, setIsPersonal] = useState(true);
   const [isSplit, setIsSplit] = useState(false);
@@ -207,6 +211,8 @@ export function ExpensesPage() {
     const today = getTodayDateStr();
     setDate(today);
     setInstallmentCount('1');
+    setCustomInstallmentsEnabled(false);
+    setCustomInstallments([]);
     setDueMonth(computeSuggestedDueMonth(defaultCardId, today));
     setDueMonthTouched(false);
     setIsPersonal(true);
@@ -231,6 +237,12 @@ export function ExpensesPage() {
     setStatementAmount(String(exp.statementAmount));
     setDate(exp.date);
     setInstallmentCount(String(exp.installmentCount));
+    const hasCustom =
+      exp.installmentCount > 1 &&
+      Array.isArray(exp.installmentAmounts) &&
+      exp.installmentAmounts.length === exp.installmentCount;
+    setCustomInstallmentsEnabled(hasCustom);
+    setCustomInstallments(hasCustom ? exp.installmentAmounts!.map((n) => String(n)) : []);
     setDueMonth(exp.dueMonth);
     setDueMonthTouched(true);
     setIsPersonal(exp.isPersonal);
@@ -272,7 +284,10 @@ export function ExpensesPage() {
       setPersonId('');
       setIsPersonal(true);
     }
-    setInstallmentCount(String(Math.max(1, sug.installmentCount || 1)));
+    const sugCount = Math.max(1, sug.installmentCount || 1);
+    setInstallmentCount(String(sugCount));
+    setCustomInstallmentsEnabled(false);
+    setCustomInstallments([]);
     setTimeout(() => {
       amountInputRef.current?.focus();
     }, 0);
@@ -347,9 +362,97 @@ export function ExpensesPage() {
     return { total, myVal, othersVal, allocated, diff };
   }, [amount, myShareAmount, splitShares]);
 
+  const parsedInstallmentCount = Math.min(
+    60,
+    Math.max(1, Math.round(Number(installmentCount) || 1)),
+  );
+
+  const targetInstallmentTotal = useMemo(() => {
+    const raw = pointsUsed ? Number(statementAmount) : Number(amount);
+    return Number.isFinite(raw) && raw > 0 ? Number(raw.toFixed(2)) : 0;
+  }, [pointsUsed, statementAmount, amount]);
+
+  const autoInstallmentPreview = useMemo(
+    () => buildEqualInstallmentAmounts(targetInstallmentTotal, parsedInstallmentCount),
+    [targetInstallmentTotal, parsedInstallmentCount],
+  );
+
+  const customInstallmentSum = useMemo(() => {
+    const slice = customInstallments.slice(0, parsedInstallmentCount);
+    return Number(
+      slice.reduce((sum, val) => sum + Math.max(0, Number(val) || 0), 0).toFixed(2),
+    );
+  }, [customInstallments, parsedInstallmentCount]);
+
+  const handleToggleCustomInstallments = (checked: boolean) => {
+    setCustomInstallmentsEnabled(checked);
+    if (checked) {
+      const seed = buildEqualInstallmentAmounts(targetInstallmentTotal, parsedInstallmentCount);
+      setCustomInstallments(seed.map((n) => (n > 0 ? String(n) : '0')));
+    }
+  };
+
+  const handleInstallmentCountChange = (val: string) => {
+    setInstallmentCount(val);
+    const nextCount = Math.min(60, Math.max(1, Math.round(Number(val) || 1)));
+    if (nextCount <= 1) {
+      setCustomInstallmentsEnabled(false);
+      return;
+    }
+    if (customInstallmentsEnabled) {
+      setCustomInstallments((prev) => {
+        if (nextCount <= prev.length) {
+          return prev.slice(0, nextCount);
+        }
+        const existingSum = prev.reduce((s, v) => s + Math.max(0, Number(v) || 0), 0);
+        const remaining = Math.max(0, Number((targetInstallmentTotal - existingSum).toFixed(2)));
+        const addedCount = nextCount - prev.length;
+        const addedSlices = buildEqualInstallmentAmounts(remaining, addedCount);
+        return [...prev, ...addedSlices.map((n) => String(n))];
+      });
+    }
+  };
+
+  const handleDistributeInstallmentsEqually = () => {
+    const seed = buildEqualInstallmentAmounts(targetInstallmentTotal, parsedInstallmentCount);
+    setCustomInstallments(seed.map((n) => String(n)));
+  };
+
+  const handleSyncTotalFromCustom = () => {
+    if (customInstallmentSum <= 0) return;
+    if (pointsUsed) {
+      setStatementAmount(String(customInstallmentSum));
+    } else {
+      handleTotalAmountChange(String(customInstallmentSum));
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const numericAmount = Number(amount);
+    const rawNumericAmount = Number(amount);
+    const useCustom = customInstallmentsEnabled && parsedInstallmentCount > 1;
+    const parsedCustom = useCustom
+      ? Array.from({ length: parsedInstallmentCount }, (_, i) => {
+          const n = Number(customInstallments[i]);
+          return Number.isFinite(n) && n >= 0 ? Number(n.toFixed(2)) : 0;
+        })
+      : [];
+    const customSum = Number(parsedCustom.reduce((s, n) => s + n, 0).toFixed(2));
+
+    if (useCustom && customSum <= 0) {
+      pushToast('Lütfen en az bir taksit tutarı girin.', 'error');
+      return;
+    }
+
+    const numericAmount =
+      rawNumericAmount > 0
+        ? useCustom && !pointsUsed
+          ? customSum
+          : rawNumericAmount
+        : useCustom
+        ? customSum
+        : 0;
+
     if (!description.trim() || !numericAmount || numericAmount <= 0) return;
     if (paymentMethod === 'card' && creditCards.length > 0 && !cardId) {
       pushToast('Lütfen bir kredi kartı seçin.', 'error');
@@ -366,7 +469,11 @@ export function ExpensesPage() {
       }
     }
 
-    const effectiveStatement = pointsUsed ? Math.max(0, Number(statementAmount) || 0) : numericAmount;
+    const effectiveStatement = pointsUsed
+      ? useCustom
+        ? customSum
+        : Math.max(0, Number(statementAmount) || 0)
+      : numericAmount;
 
     if (isSplit) {
       const myVal = Math.max(0, Number(myShareAmount) || 0);
@@ -405,7 +512,8 @@ export function ExpensesPage() {
             statementAmount: effectiveStatement,
             category: category.trim() || 'Diğer',
             date,
-            installmentCount: Math.min(60, Math.max(1, Math.round(Number(installmentCount) || 1))),
+            installmentCount: parsedInstallmentCount,
+            installmentAmounts: parsedCustom,
             dueMonth,
             isPaid: editingExpense?.isPaid ?? false,
           },
@@ -435,7 +543,8 @@ export function ExpensesPage() {
           statementAmount: effectiveStatement,
           category: category.trim() || 'Diğer',
           date,
-          installmentCount: Math.min(60, Math.max(1, Math.round(Number(installmentCount) || 1))),
+          installmentCount: parsedInstallmentCount,
+          installmentAmounts: parsedCustom,
           dueMonth,
           isPersonal,
           isPaid: editingExpense?.isPaid ?? false,
@@ -780,6 +889,10 @@ export function ExpensesPage() {
                             <span>·</span>
                             <span>
                               {exp.installmentCount} {isRefund ? 'dönem iade' : 'taksit'} ({formatMonthLabel(exp.dueMonth)})
+                              {Array.isArray(exp.installmentAmounts) &&
+                              exp.installmentAmounts.length === exp.installmentCount
+                                ? ' · Özel taksit tutarı'
+                                : ''}
                             </span>
                           </>
                         )}
@@ -1096,7 +1209,7 @@ export function ExpensesPage() {
                     type="number"
                     step="0.01"
                     min="0.01"
-                    required
+                    required={!(customInstallmentsEnabled && parsedInstallmentCount > 1)}
                     value={amount}
                     onChange={(e) => handleTotalAmountChange(e.target.value)}
                     placeholder="800"
@@ -1113,11 +1226,119 @@ export function ExpensesPage() {
                     max="60"
                     required
                     value={installmentCount}
-                    onChange={(e) => setInstallmentCount(e.target.value)}
+                    onChange={(e) => handleInstallmentCountChange(e.target.value)}
                     className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm font-mono-num text-slate-900 dark:text-slate-100"
                   />
                 </div>
               </div>
+
+              {/* 5b. Özel Taksit Tutarları (Ekstreye göre manuel giriş) */}
+              {parsedInstallmentCount > 1 && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#11192b]/70 p-3 space-y-2.5">
+                  <label className="flex items-center justify-between gap-2 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100 cursor-pointer">
+                    <span>Taksit tutarlarını ekstreye göre kendim gireyim</span>
+                    <input
+                      type="checkbox"
+                      checked={customInstallmentsEnabled}
+                      onChange={(e) => handleToggleCustomInstallments(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 dark:border-slate-700 accent-emerald-500 shrink-0"
+                    />
+                  </label>
+
+                  {!customInstallmentsEnabled ? (
+                    targetInstallmentTotal > 0 && (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
+                        Otomatik bölünme: 1. taksit {formatTRY(autoInstallmentPreview[0] || 0)}
+                        {parsedInstallmentCount > 1
+                          ? `, diğer ${parsedInstallmentCount - 1} taksit ${formatTRY(autoInstallmentPreview[1] || 0)}`
+                          : ''}
+                      </p>
+                    )
+                  ) : (
+                    <div className="space-y-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Her ayın ekstre tutarını girin ({parsedInstallmentCount} taksit)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleDistributeInstallmentsEqually}
+                          className="text-[11px] font-semibold text-emerald-500 hover:text-emerald-400 whitespace-nowrap"
+                        >
+                          Eşit Dağıt
+                        </button>
+                      </div>
+
+                      <div className="max-h-52 overflow-y-auto space-y-1.5 pr-1">
+                        {Array.from({ length: parsedInstallmentCount }, (_, idx) => {
+                          const sliceMonth = addMonths(dueMonth, idx);
+                          const val = customInstallments[idx] ?? '';
+                          return (
+                            <div
+                              key={idx}
+                              className="flex items-center justify-between gap-3"
+                            >
+                              <span className="text-xs text-slate-600 dark:text-slate-300 font-mono-num whitespace-nowrap">
+                                {idx + 1}. Taksit · {formatMonthShort(sliceMonth)}
+                              </span>
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                required
+                                value={val}
+                                onChange={(e) => {
+                                  const nextVal = e.target.value;
+                                  setCustomInstallments((prev) => {
+                                    const copy = Array.from(
+                                      { length: parsedInstallmentCount },
+                                      (__, j) => prev[j] ?? '0',
+                                    );
+                                    copy[idx] = nextVal;
+                                    return copy;
+                                  });
+                                }}
+                                placeholder="0,00"
+                                className="w-36 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1322] px-2.5 py-1.5 text-right text-xs sm:text-sm font-mono-num text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs font-mono-num">
+                        <span className="text-slate-600 dark:text-slate-300">
+                          Taksit Toplamı:{' '}
+                          <strong className="text-slate-900 dark:text-slate-100">
+                            {formatTRY(customInstallmentSum)}
+                          </strong>
+                        </span>
+                        {targetInstallmentTotal > 0 &&
+                        Math.abs(customInstallmentSum - targetInstallmentTotal) <= 0.01 ? (
+                          <span className="text-emerald-500 font-semibold">Tutarla eşleşiyor</span>
+                        ) : customInstallmentSum > 0 ? (
+                          <div className="flex items-center gap-2">
+                            <span className="text-amber-500 font-semibold">
+                              {targetInstallmentTotal > 0
+                                ? `Fark: ${formatTRY(customInstallmentSum - targetInstallmentTotal, true)}`
+                                : 'Toplam buradan alınır'}
+                            </span>
+                            {targetInstallmentTotal > 0 && (
+                              <button
+                                type="button"
+                                onClick={handleSyncTotalFromCustom}
+                                className="text-[11px] font-sans font-semibold text-emerald-500 hover:underline whitespace-nowrap"
+                              >
+                                Tutarı Eşitle
+                              </button>
+                            )}
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* 6. Vade - Kişi */}
               <div className={isSplit ? 'grid grid-cols-1 gap-3' : 'grid grid-cols-2 gap-3'}>
