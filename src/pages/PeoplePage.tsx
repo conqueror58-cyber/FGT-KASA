@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Calendar,
   ChevronLeft,
@@ -13,7 +13,13 @@ import {
   X,
 } from 'lucide-react';
 import { useFinans } from '../context/FinansContext';
-import { AvatarColor, PeriodPreset, Person } from '../types/finance';
+import {
+  AvatarColor,
+  CollectionDirection,
+  CollectionEntry,
+  PeriodPreset,
+  Person,
+} from '../types/finance';
 import {
   addMonths,
   formatDateTR,
@@ -103,6 +109,9 @@ export function PeoplePage() {
   const [stmtEndDate, setStmtEndDate] = useState<string>(() => getTodayDateStr());
   const [exportingPdf, setExportingPdf] = useState(false);
 
+  const collectionFormRef = useRef<HTMLFormElement | null>(null);
+  const [editingCollection, setEditingCollection] = useState<CollectionEntry | null>(null);
+  const [colDirection, setColDirection] = useState<CollectionDirection>('collection');
   const [colAmount, setColAmount] = useState('');
   const [colDate, setColDate] = useState(getTodayDateStr());
   const [colPeriodMonth, setColPeriodMonth] = useState(anchorMonth);
@@ -151,9 +160,13 @@ export function PeoplePage() {
     const anchorMonthEnd = `${anchorMonth}-${String(lastDayNum).padStart(2, '0')}`;
     setStmtStartDate(`${anchorMonth}-01`);
     setStmtEndDate(anchorMonth === today.slice(0, 7) ? today : anchorMonthEnd);
+    const currentNet = personMetricsMap[person.id]?.remainingReceivable || 0;
+    setEditingCollection(null);
+    setColDirection(currentNet < 0 ? 'payment' : 'collection');
     setColDate(today);
     setColPeriodMonth(periodPreset === 'all_time' ? today.slice(0, 7) : anchorMonth);
     setColPeriodTouched(false);
+    setColAccountId('');
     setColAmount('');
     setColNote('');
   };
@@ -225,6 +238,9 @@ export function PeoplePage() {
         personPaymentRows: [] as PersonStatementExpenseRow[],
         periodSpent: 0,
         periodCollected: 0,
+        periodPaidToPerson: 0,
+        incomingCount: 0,
+        outgoingCount: 0,
         periodRemaining: 0,
         totalRemaining: 0,
       };
@@ -363,23 +379,40 @@ export function PeoplePage() {
     }
     personPaymentRows.sort((a, b) => b.date.localeCompare(a.date));
 
+    const incomingFiltered = filteredCollections.filter(
+      (c) => (c.direction ?? 'collection') === 'collection',
+    );
+    const outgoingFiltered = filteredCollections.filter((c) => c.direction === 'payment');
+
     const periodSpent = Number(expenseRows.reduce((s, r) => s + r.amount, 0).toFixed(2));
-    const periodCollectedRaw = Number(filteredCollections.reduce((s, c) => s + c.amount, 0).toFixed(2));
+    const periodCollectedRaw = Number(incomingFiltered.reduce((s, c) => s + c.amount, 0).toFixed(2));
+    const periodPaidToPerson = Number(outgoingFiltered.reduce((s, c) => s + c.amount, 0).toFixed(2));
     const periodPaidByPerson = Number(personPaymentRows.reduce((s, r) => s + r.amount, 0).toFixed(2));
     const periodCollected = Number((periodCollectedRaw + periodPaidByPerson).toFixed(2));
-    const periodRemaining = Number((periodSpent - periodCollected).toFixed(2));
+    const periodRemaining = Number((periodSpent + periodPaidToPerson - periodCollected).toFixed(2));
 
     const totalSpent = personExpenses.reduce(
       (sum, e) => sum + getSignedExpenseAmount(e),
       0,
     );
-    const totalCollected = personCollections.reduce((sum, c) => sum + c.amount, 0);
+    const totalCollected = personCollections
+      .filter((c) => (c.direction ?? 'collection') === 'collection')
+      .reduce((sum, c) => sum + c.amount, 0);
+    const totalPaidToPerson = personCollections
+      .filter((c) => c.direction === 'payment')
+      .reduce((sum, c) => sum + c.amount, 0);
     const totalPaidByPerson = personPaidExpenses.reduce(
       (sum, e) => sum + getSignedExpenseAmount(e),
       0,
     );
     const totalRemaining = Number(
-      (openingBal + totalSpent - totalCollected - totalPaidByPerson).toFixed(2),
+      (
+        openingBal +
+        totalSpent +
+        totalPaidToPerson -
+        totalCollected -
+        totalPaidByPerson
+      ).toFixed(2),
     );
 
     return {
@@ -389,6 +422,9 @@ export function PeoplePage() {
       personPaymentRows,
       periodSpent,
       periodCollected,
+      periodPaidToPerson,
+      incomingCount: incomingFiltered.length,
+      outgoingCount: outgoingFiltered.length,
       periodRemaining,
       totalRemaining,
     };
@@ -404,7 +440,7 @@ export function PeoplePage() {
     cardMap,
   ]);
 
-  const handleAddCollection = async (e: React.FormEvent) => {
+  const handleSaveCollectionEntry = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!statementPerson) return;
     const amt = Number(colAmount);
@@ -412,19 +448,50 @@ export function PeoplePage() {
     setSubmitting(true);
     try {
       const targetPeriod = colPeriodMonth || colDate.slice(0, 7);
-      await saveCollection({
-        personId: statementPerson.id,
-        amount: amt,
-        date: colDate,
-        periodMonth: targetPeriod,
-        accountId: colAccountId,
-        note: colNote.trim() || 'Tahsilat',
-      });
+      const defaultNote = colDirection === 'payment' ? 'Kişiye Ödeme' : 'Tahsilat';
+      await saveCollection(
+        {
+          personId: statementPerson.id,
+          direction: colDirection,
+          amount: amt,
+          date: colDate,
+          periodMonth: targetPeriod,
+          accountId: colAccountId,
+          note: colNote.trim() || defaultNote,
+        },
+        editingCollection?.id,
+      );
+      setEditingCollection(null);
       setColAmount('');
       setColNote('');
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleStartEditCollection = (entry: CollectionEntry) => {
+    setEditingCollection(entry);
+    setColDirection(entry.direction === 'payment' ? 'payment' : 'collection');
+    setColAmount(String(entry.amount));
+    setColDate(entry.date);
+    setColPeriodMonth(entry.periodMonth || entry.date.slice(0, 7));
+    setColPeriodTouched(true);
+    setColAccountId(entry.accountId || '');
+    setColNote(entry.note || '');
+    setTimeout(() => {
+      collectionFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 0);
+  };
+
+  const handleCancelEditCollection = () => {
+    setEditingCollection(null);
+    const today = getTodayDateStr();
+    setColDate(today);
+    setColPeriodMonth(stmtMode === 'all_time' ? today.slice(0, 7) : stmtAnchorMonth);
+    setColPeriodTouched(false);
+    setColAccountId('');
+    setColAmount('');
+    setColNote('');
   };
 
   const handleExportPdf = async () => {
@@ -540,6 +607,9 @@ export function PeoplePage() {
             const initial = person.name.trim().charAt(0).toLocaleUpperCase('tr-TR') || 'K';
             const displaySpent = isPeriodFiltered ? m?.periodSpent || 0 : m?.totalSpent || 0;
             const displayCollected = isPeriodFiltered ? m?.periodCollected || 0 : m?.totalCollected || 0;
+            const displayPaidToPerson = isPeriodFiltered
+              ? m?.periodPaidToPerson || 0
+              : m?.totalPaidToPerson || 0;
             const displayPaidByPerson = isPeriodFiltered
               ? m?.periodPaidByPerson || 0
               : m?.totalPaidByPerson || 0;
@@ -547,6 +617,7 @@ export function PeoplePage() {
             const displayCount = isPeriodFiltered
               ? m?.periodTransactionCount || 0
               : m?.transactionCount || 0;
+            const netRemaining = m?.remainingReceivable || 0;
 
             return (
               <div
@@ -576,14 +647,18 @@ export function PeoplePage() {
                   </div>
                   <div className="text-right shrink-0">
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Genel Kalan
+                      {netRemaining < 0 ? 'Genel Borcum' : netRemaining > 0 ? 'Genel Alacak' : 'Genel Bakiye'}
                     </div>
                     <div
                       className={`text-xs font-bold font-mono-num ${
-                        (m?.remainingReceivable || 0) > 0 ? 'text-amber-500' : 'text-emerald-500'
+                        netRemaining > 0
+                          ? 'text-amber-500'
+                          : netRemaining < 0
+                          ? 'text-rose-500'
+                          : 'text-emerald-500'
                       }`}
                     >
-                      {formatTRY(m?.remainingReceivable || 0)}
+                      {formatTRY(netRemaining)}
                     </div>
                   </div>
                 </div>
@@ -598,6 +673,7 @@ export function PeoplePage() {
                     </div>
                     <div className="mt-0.5 text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
                       {displayCount} işlem
+                      {displayPaidToPerson > 0 ? ` · Ödenen ${formatTRY(displayPaidToPerson)}` : ''}
                     </div>
                   </div>
                   <div className="rounded-xl bg-slate-50 dark:bg-[#11192b] px-3.5 py-2.5">
@@ -618,11 +694,12 @@ export function PeoplePage() {
                           (m?.periodRemaining || 0) > 0
                             ? 'text-amber-500'
                             : (m?.periodRemaining || 0) < 0
-                            ? 'text-emerald-500'
-                            : 'text-slate-500 dark:text-slate-400'
+                            ? 'text-rose-500'
+                            : 'text-emerald-500'
                         }`}
                       >
-                        Dönem Kalan: {formatTRY(m?.periodRemaining || 0)}
+                        {(m?.periodRemaining || 0) < 0 ? 'Dönem Borcum: ' : 'Dönem Kalan: '}
+                        {formatTRY(m?.periodRemaining || 0)}
                       </div>
                     )}
                   </div>
@@ -961,8 +1038,10 @@ export function PeoplePage() {
                   <div className="mt-1 text-base font-bold font-mono-num text-slate-900 dark:text-slate-100">
                     {formatTRY(statementData.periodSpent)}
                   </div>
-                  <div className="mt-0.5 text-[11px] text-slate-400">
-                    {statementPeriodLabel}
+                  <div className="mt-0.5 text-[11px] text-slate-400 font-mono-num">
+                    {statementData.periodPaidToPerson > 0
+                      ? `+ ${formatTRY(statementData.periodPaidToPerson)} kişiye ödeme`
+                      : statementPeriodLabel}
                   </div>
                 </div>
 
@@ -974,7 +1053,10 @@ export function PeoplePage() {
                     {formatTRY(statementData.periodCollected)}
                   </div>
                   <div className="mt-0.5 text-[11px] text-slate-400">
-                    {statementData.filteredCollections.length} tahsilat
+                    {statementData.incomingCount} tahsilat
+                    {statementData.outgoingCount > 0
+                      ? ` · ${statementData.outgoingCount} ödeme`
+                      : ''}
                     {statementData.personPaymentRows.length > 0
                       ? ` · ${statementData.personPaymentRows.length} kişi ödemesi`
                       : ''}
@@ -983,23 +1065,41 @@ export function PeoplePage() {
 
                 {stmtMode !== 'all_time' && (
                   <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11192b] p-3.5">
-                    <div className="text-xs text-slate-500 dark:text-slate-400">Dönem Kalan</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">
+                      {statementData.periodRemaining < 0 ? 'Dönem Borcum' : 'Dönem Kalan'}
+                    </div>
                     <div
                       className={`mt-1 text-base font-bold font-mono-num ${
-                        statementData.periodRemaining > 0 ? 'text-amber-500' : 'text-emerald-500'
+                        statementData.periodRemaining > 0
+                          ? 'text-amber-500'
+                          : statementData.periodRemaining < 0
+                          ? 'text-rose-500'
+                          : 'text-emerald-500'
                       }`}
                     >
                       {formatTRY(statementData.periodRemaining)}
                     </div>
-                    <div className="mt-0.5 text-[11px] text-slate-400">Harcama - Tahsilat</div>
+                    <div className="mt-0.5 text-[11px] text-slate-400">
+                      Harcama + Ödeme - Tahsilat
+                    </div>
                   </div>
                 )}
 
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11192b] p-3.5">
-                  <div className="text-xs text-slate-500 dark:text-slate-400">Genel Kalan Alacak</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    {statementData.totalRemaining < 0
+                      ? 'Genel Borcum'
+                      : statementData.totalRemaining > 0
+                      ? 'Genel Kalan Alacak'
+                      : 'Genel Bakiye'}
+                  </div>
                   <div
                     className={`mt-1 text-base font-bold font-mono-num ${
-                      statementData.totalRemaining > 0 ? 'text-amber-500' : 'text-emerald-500'
+                      statementData.totalRemaining > 0
+                        ? 'text-amber-500'
+                        : statementData.totalRemaining < 0
+                        ? 'text-rose-500'
+                        : 'text-emerald-500'
                     }`}
                   >
                     {formatTRY(statementData.totalRemaining)}
@@ -1019,12 +1119,16 @@ export function PeoplePage() {
                       Açılış / Devir Bakiyesi
                     </span>
                     <span className="ml-2 text-slate-500 dark:text-slate-400">
-                      Genel kalan alacak hesabına otomatik dahil edilir
+                      Genel bakiye hesabına otomatik dahil edilir
                     </span>
                   </div>
                   <span
                     className={`font-bold font-mono-num shrink-0 ${
-                      statementData.openingBalance > 0 ? 'text-amber-500' : 'text-emerald-500'
+                      statementData.openingBalance > 0
+                        ? 'text-amber-500'
+                        : statementData.openingBalance < 0
+                        ? 'text-rose-500'
+                        : 'text-emerald-500'
                     }`}
                   >
                     {formatTRY(statementData.openingBalance)}
@@ -1032,14 +1136,46 @@ export function PeoplePage() {
                 </div>
               )}
 
-              {/* Add Collection Form */}
+              {/* Add / Edit Collection or Payment Form */}
               <form
-                onSubmit={handleAddCollection}
+                ref={collectionFormRef}
+                onSubmit={handleSaveCollectionEntry}
                 className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11192b] p-4 space-y-3"
               >
-                <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Tahsilat Ekle
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    {editingCollection
+                      ? colDirection === 'payment'
+                        ? 'Kişi Ödemesini Düzenle'
+                        : 'Tahsilatı Düzenle'
+                      : 'Tahsilat / Kişiye Ödeme Ekle'}
+                  </div>
+                  <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1322] p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setColDirection('collection')}
+                      className={`rounded-lg px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        colDirection === 'collection'
+                          ? 'bg-emerald-500 text-white'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Tahsilat (Gelen)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setColDirection('payment')}
+                      className={`rounded-lg px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        colDirection === 'payment'
+                          ? 'bg-rose-500 text-white'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Ödeme (Giden)
+                    </button>
+                  </div>
                 </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
@@ -1058,7 +1194,7 @@ export function PeoplePage() {
                   </div>
                   <div>
                     <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                      Ödeme Tarihi
+                      {colDirection === 'payment' ? 'Ödeme Tarihi' : 'Tahsilat Tarihi'}
                     </label>
                     <input
                       type="date"
@@ -1095,14 +1231,18 @@ export function PeoplePage() {
                   </div>
                   <div>
                     <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                      Aktarılacak Hesap
+                      {colDirection === 'payment' ? 'Ödenen Hesap (Çıkış)' : 'Aktarılacak Hesap (Giriş)'}
                     </label>
                     <select
                       value={colAccountId}
                       onChange={(e) => setColAccountId(e.target.value)}
                       className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1322] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
                     >
-                      <option value="">Hesaba aktarma (Sadece kaydet)</option>
+                      <option value="">
+                        {colDirection === 'payment'
+                          ? 'Hesaptan düşme (Sadece kaydet)'
+                          : 'Hesaba aktarma (Sadece kaydet)'}
+                      </option>
                       {accounts.map((a) => (
                         <option key={a.id} value={a.id}>
                           {a.name} ({a.type === 'cash' ? 'Kasa' : 'Banka'})
@@ -1118,61 +1258,127 @@ export function PeoplePage() {
                       type="text"
                       value={colNote}
                       onChange={(e) => setColNote(e.target.value)}
-                      placeholder="Örn: Kasım dönemi havale"
+                      placeholder={
+                        colDirection === 'payment'
+                          ? 'Örn: Borç kapama havalesi'
+                          : 'Örn: Kasım dönemi havale'
+                      }
                       className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1322] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
                     />
                   </div>
                 </div>
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="rounded-xl bg-emerald-500 hover:bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition-colors"
-                  >
-                    Tahsilat Kaydet
-                  </button>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {colDirection === 'payment'
+                      ? 'Kişiye yapılan ödeme borcunuzu kapatır ve seçili hesaptan düşer.'
+                      : 'Kişiden alınan tahsilat alacağınızı azaltır ve seçili hesaba eklenir.'}
+                  </span>
+                  <div className="flex items-center gap-2 ml-auto">
+                    {editingCollection && (
+                      <button
+                        type="button"
+                        onClick={handleCancelEditCollection}
+                        className="rounded-xl border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                      >
+                        İptal
+                      </button>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className={`rounded-xl px-4 py-2 text-xs font-semibold text-white transition-colors ${
+                        colDirection === 'payment'
+                          ? 'bg-rose-500 hover:bg-rose-600'
+                          : 'bg-emerald-500 hover:bg-emerald-600'
+                      }`}
+                    >
+                      {submitting
+                        ? 'Kaydediliyor...'
+                        : editingCollection
+                        ? colDirection === 'payment'
+                          ? 'Ödemeyi Güncelle'
+                          : 'Tahsilatı Güncelle'
+                        : colDirection === 'payment'
+                        ? 'Ödeme Kaydet'
+                        : 'Tahsilat Kaydet'}
+                    </button>
+                  </div>
                 </div>
               </form>
 
-              {/* Collections & Person-Paid Expenses */}
+              {/* Collections, Outgoing Payments & Person-Paid Expenses */}
               <div>
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
-                  Tahsilatlar &amp; Kişi Ödemeleri (
+                  Tahsilatlar &amp; Ödemeler (
                   {statementData.filteredCollections.length + statementData.personPaymentRows.length})
                 </h3>
                 {statementData.filteredCollections.length === 0 &&
                 statementData.personPaymentRows.length === 0 ? (
                   <p className="text-sm text-slate-500 dark:text-slate-400 py-3 text-center rounded-xl border border-dashed border-slate-200 dark:border-slate-800">
-                    Bu dönem için tahsilat veya kişi ödemesi bulunmuyor.
+                    Bu dönem için tahsilat veya ödeme kaydı bulunmuyor.
                   </p>
                 ) : (
                   <div className="space-y-2">
                     {statementData.filteredCollections.map((c) => {
+                      const isPayment = c.direction === 'payment';
+                      const isEditing = editingCollection?.id === c.id;
                       const colPeriod = c.periodMonth || c.date.slice(0, 7);
                       const acc = c.accountId ? accountMap.get(c.accountId) : undefined;
                       return (
                         <div
                           key={c.id}
-                          className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-3.5 py-2.5 text-sm"
+                          className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-sm transition-colors ${
+                            isPayment
+                              ? 'border-rose-500/20 bg-rose-500/5'
+                              : 'border-emerald-500/20 bg-emerald-500/5'
+                          } ${isEditing ? 'ring-2 ring-emerald-500/40' : ''}`}
                         >
                           <div className="min-w-0">
                             <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
-                              {c.note || 'Tahsilat'}
+                              {c.note || (isPayment ? 'Kişiye Ödeme' : 'Tahsilat')}
                             </div>
                             <div className="text-xs text-slate-500 dark:text-slate-400">
-                              Ödeme: {formatDateTR(c.date)} · Dönem: {formatMonthLabel(colPeriod)}
+                              <span
+                                className={
+                                  isPayment
+                                    ? 'font-medium text-rose-500'
+                                    : 'font-medium text-emerald-500'
+                                }
+                              >
+                                {isPayment ? 'Kişiye Ödeme (Giden)' : 'Tahsilat (Gelen)'}
+                              </span>{' '}
+                              · Tarih: {formatDateTR(c.date)} · Dönem: {formatMonthLabel(colPeriod)}
                               {acc ? ` · ${acc.name}` : ''}
                             </div>
                           </div>
-                          <div className="flex items-center gap-3 shrink-0">
-                            <span className="font-bold font-mono-num text-emerald-500">
-                              +{formatTRY(c.amount)}
+                          <div className="flex items-center gap-2.5 shrink-0">
+                            <span
+                              className={`font-bold font-mono-num ${
+                                isPayment ? 'text-rose-500' : 'text-emerald-500'
+                              }`}
+                            >
+                              {isPayment ? `-${formatTRY(c.amount)}` : `+${formatTRY(c.amount)}`}
                             </span>
                             <button
                               type="button"
-                              onClick={() => deleteCollection(c.id)}
-                              className="text-slate-400 hover:text-rose-500"
-                              aria-label="Tahsilatı sil"
+                              onClick={() => handleStartEditCollection(c)}
+                              className="rounded-lg p-1 text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800 hover:text-emerald-500 transition-colors"
+                              aria-label={isPayment ? 'Ödemeyi düzenle' : 'Tahsilatı düzenle'}
+                              title="Düzenle"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (editingCollection?.id === c.id) {
+                                  handleCancelEditCollection();
+                                }
+                                await deleteCollection(c.id);
+                              }}
+                              className="rounded-lg p-1 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500 transition-colors"
+                              aria-label={isPayment ? 'Ödemeyi sil' : 'Tahsilatı sil'}
+                              title="Sil"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>

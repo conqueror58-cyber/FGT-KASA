@@ -16,6 +16,14 @@ export interface ProcessRecurringOptions {
   accountId?: string;
 }
 
+export interface PayInstallmentOptions {
+  accountId?: string;
+  periodMonth?: string;
+  date?: string;
+  amount?: number;
+  recordToLedger?: boolean;
+}
+
 export interface MonthlyBudgetSettings {
   monthlyBudgetTarget: number;
   budgetAlertPercent: number;
@@ -133,10 +141,13 @@ export interface Transaction {
   updatedAt?: unknown;
 }
 
+export type CollectionDirection = 'collection' | 'payment';
+
 export interface CollectionEntry {
   id: string;
   ownerId: string;
   personId: string;
+  direction?: CollectionDirection;
   amount: number;
   date: string;
   periodMonth: string;
@@ -229,11 +240,13 @@ export interface ComputedPersonMetrics {
   openingBalance: number;
   totalSpent: number;
   totalCollected: number;
+  totalPaidToPerson: number;
   totalPaidByPerson: number;
   remainingReceivable: number;
   transactionCount: number;
   periodSpent: number;
   periodCollected: number;
+  periodPaidToPerson: number;
   periodPaidByPerson: number;
   periodRemaining: number;
   periodTransactionCount: number;

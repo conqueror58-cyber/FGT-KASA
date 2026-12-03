@@ -165,10 +165,11 @@ service cloud.firestore {
 
     function isValidCollectionEntry(data, userId) {
       return data.keys().hasAll(['ownerId', 'personId', 'amount', 'date', 'periodMonth', 'note', 'accountId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'personId', 'amount', 'date', 'periodMonth', 'note', 'accountId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'personId', 'direction', 'amount', 'date', 'periodMonth', 'note', 'accountId', 'createdAt', 'updatedAt'])
         && data.ownerId == userId
         && data.ownerId == request.auth.uid
         && isValidId(data.personId)
+        && (!('direction' in data) || data.direction in ['collection', 'payment'])
         && data.amount is number && data.amount > 0
         && isDateString(data.date)
         && isMonthString(data.periodMonth)
@@ -394,7 +395,7 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['personId', 'amount', 'date', 'periodMonth', 'note', 'accountId', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['personId', 'direction', 'amount', 'date', 'periodMonth', 'note', 'accountId', 'updatedAt']);
         allow delete: if isValidId(userId) && isValidId(collectionId) && isOwner(userId) && existing().ownerId == request.auth.uid;
       }
 

@@ -353,6 +353,7 @@ export async function parseFullBackup(file: File): Promise<BackupBundle> {
       return {
         id: String(c.id),
         personId: String(c.personId || ''),
+        direction: c.direction === 'payment' ? 'payment' : 'collection',
         amount: Math.max(0.01, Number(c.amount) || 1),
         date,
         periodMonth: /^\d{4}-\d{2}$/.test(rawPeriod) ? rawPeriod : date.slice(0, 7),
@@ -951,16 +952,17 @@ export function exportPersonStatementExcel(params: {
     })),
     ...collections.map((col) => {
       const acc = col.accountId ? accountMap.get(col.accountId) : undefined;
+      const isPayment = col.direction === 'payment';
       return {
         date: col.date,
         periodMonth: col.periodMonth || col.date.slice(0, 7),
-        kind: 'credit' as const,
-        description: col.note || 'Tahsilat',
-        category: 'Tahsilat',
+        kind: isPayment ? ('debit' as const) : ('credit' as const),
+        description: col.note || (isPayment ? 'Kişiye Ödeme' : 'Tahsilat'),
+        category: isPayment ? 'Kişiye Ödeme' : 'Tahsilat',
         paymentLabel: acc ? acc.name : 'Hesap seçilmedi',
-        installmentLabel: 'Tahsilat',
-        debit: 0,
-        credit: col.amount,
+        installmentLabel: isPayment ? 'Ödeme (Giden)' : 'Tahsilat (Gelen)',
+        debit: isPayment ? col.amount : 0,
+        credit: isPayment ? 0 : col.amount,
       };
     }),
     ...personPayments.map((pp) => ({
@@ -1101,40 +1103,46 @@ export function exportPersonStatementExcel(params: {
   wsExp['!cols'] = autoSizeColumns(expAoa);
   XLSX.utils.book_append_sheet(wb, wsExp, 'Harcamalar');
 
-  // Sheet 3: Tahsilatlar
-  const colHeaders = ['Ödeme Tarihi', 'İlgili Dönem', 'Açıklama', 'Kaynak / Aktarılan Hesap', 'Tutar (TL)'];
-  const colRows = [
+  // Sheet 3: Tahsilatlar ve Ödemeler
+  const colHeaders = ['Tarih', 'İlgili Dönem', 'Tür', 'Açıklama', 'Kaynak / Hesap', 'Tutar (TL)'];
+  const colItems = [
     ...collections.map((c) => {
       const acc = c.accountId ? accountMap.get(c.accountId) : undefined;
+      const isPayment = c.direction === 'payment';
+      const signedAmount = isPayment ? -c.amount : c.amount;
       return {
         sortDate: c.date,
+        signedAmount,
         row: [
           formatDateTR(c.date),
           formatMonthLabel(c.periodMonth || c.date.slice(0, 7)),
-          c.note || 'Tahsilat',
+          isPayment ? 'Kişiye Ödeme (Giden)' : 'Tahsilat (Gelen)',
+          c.note || (isPayment ? 'Kişiye Ödeme' : 'Tahsilat'),
           acc ? acc.name : 'Hesap seçilmedi',
-          c.amount,
+          signedAmount,
         ],
       };
     }),
     ...personPayments.map((pp) => ({
       sortDate: pp.date,
+      signedAmount: pp.amount,
       row: [
         formatDateTR(pp.date),
         formatMonthLabel(pp.dueMonth),
+        'Kişi Ödemesi',
         `Kişi Ödemesi · ${pp.description}`,
         pp.paymentLabel,
         pp.amount,
       ],
     })),
-  ]
-    .sort((a, b) => b.sortDate.localeCompare(a.sortDate))
-    .map((item) => item.row);
+  ].sort((a, b) => b.sortDate.localeCompare(a.sortDate));
+  const colRows = colItems.map((item) => item.row);
+  const netColSheetTotal = Number(colItems.reduce((s, item) => s + item.signedAmount, 0).toFixed(2));
   const colAoa: unknown[][] = [
     colHeaders,
     ...colRows,
     [],
-    ['', '', `TOPLAM (${colRows.length} kayıt)`, '', summary.periodCollected],
+    ['', '', '', `NET TOPLAM (${colRows.length} kayıt)`, '', netColSheetTotal],
   ];
   const wsCol = XLSX.utils.aoa_to_sheet(colAoa);
   wsCol['!cols'] = autoSizeColumns(colAoa);

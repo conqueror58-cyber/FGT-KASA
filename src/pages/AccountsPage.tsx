@@ -232,12 +232,13 @@ export function AccountsPage() {
     }
     for (const col of collections) {
       if (col.accountId !== historyAccount.id) continue;
+      const isOutgoing = col.direction === 'payment';
       items.push({
         id: `col-${col.id}`,
         date: col.date,
-        title: col.note || 'Tahsilat',
-        subtitle: 'Kişi tahsilatı',
-        delta: col.amount,
+        title: col.note || (isOutgoing ? 'Kişiye Ödeme' : 'Tahsilat'),
+        subtitle: isOutgoing ? 'Kişiye yapılan ödeme' : 'Kişi tahsilatı',
+        delta: isOutgoing ? -col.amount : col.amount,
       });
     }
     for (const exp of expenses) {

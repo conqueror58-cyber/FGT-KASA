@@ -199,14 +199,17 @@ export async function exportPersonStatementPdf(
       debit: row.amount > 0 ? row.amount : 0,
       credit: row.amount < 0 ? Math.abs(row.amount) : 0,
     })),
-    ...collections.map((col) => ({
-      date: col.date,
-      periodMonth: col.periodMonth || col.date.slice(0, 7),
-      kind: 'credit' as const,
-      description: col.note || 'Tahsilat',
-      debit: 0,
-      credit: col.amount,
-    })),
+    ...collections.map((col) => {
+      const isPayment = col.direction === 'payment';
+      return {
+        date: col.date,
+        periodMonth: col.periodMonth || col.date.slice(0, 7),
+        kind: isPayment ? ('debit' as const) : ('credit' as const),
+        description: col.note || (isPayment ? 'Kişiye Ödeme' : 'Tahsilat'),
+        debit: isPayment ? col.amount : 0,
+        credit: isPayment ? 0 : col.amount,
+      };
+    }),
     ...personPayments.map((pp) => ({
       date: pp.date,
       periodMonth: pp.dueMonth,
@@ -268,13 +271,16 @@ export async function exportPersonStatementPdf(
   const totalDebit = Number(ledgerRows.reduce((s, r) => s + r.debit, 0).toFixed(2));
   const totalCredit = Number(ledgerRows.reduce((s, r) => s + r.credit, 0).toFixed(2));
   const hasRefunds = expenseRows.some((r) => r.amount < 0);
+  const hasOutgoingPayments = collections.some((c) => c.direction === 'payment');
   const includesOpeningRow = preset === 'all_time' && Math.abs(openingBalance) > 0.001;
 
   // Summary KPI Cards
   cursorY += 10;
   const isPeriodFiltered = preset !== 'all_time';
-  const debitTotalForCard = hasRefunds || includesOpeningRow ? totalDebit : summary.periodSpent;
-  const creditTotalForCard = hasRefunds || includesOpeningRow ? totalCredit : summary.periodCollected;
+  const debitTotalForCard =
+    hasRefunds || hasOutgoingPayments || includesOpeningRow ? totalDebit : summary.periodSpent;
+  const creditTotalForCard =
+    hasRefunds || hasOutgoingPayments || includesOpeningRow ? totalCredit : summary.periodCollected;
   const creditCardLabel = hasRefunds ? 'Alacak (İade & Tahsilat)' : 'Toplam Alacak / Tahsilat';
 
   const cardsData = isPeriodFiltered

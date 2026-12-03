@@ -209,6 +209,7 @@ export async function parseJsonBackup(file: File): Promise<BackupBundle> {
       return {
         id: sanitizeId(c.id),
         personId,
+        direction: (c.direction === 'payment' ? 'payment' : 'collection') as CollectionEntry['direction'],
         amount: Math.max(0.01, Number(c.amount) || 1),
         date,
         periodMonth: normalizeMonth(c.periodMonth, date),

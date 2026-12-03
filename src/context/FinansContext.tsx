@@ -25,6 +25,7 @@ import {
   CardPayment,
   Category,
   CategoryType,
+  CollectionDirection,
   CollectionEntry,
   ComputedCardMetrics,
   ComputedPersonMetrics,
@@ -34,6 +35,7 @@ import {
   LedgerDisplayItem,
   MonthlyBudgetSettings,
   PageId,
+  PayInstallmentOptions,
   PaymentMethod,
   PeriodPreset,
   Person,
@@ -177,14 +179,17 @@ interface FinansContextValue {
   bulkImportTransactions: (items: Omit<Transaction, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>[]) => Promise<void>;
   deleteTransaction: (id: string) => Promise<void>;
 
-  saveCollection: (data: Omit<CollectionEntry, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+  saveCollection: (
+    data: Omit<CollectionEntry, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+    existingId?: string,
+  ) => Promise<void>;
   deleteCollection: (id: string) => Promise<void>;
 
   saveCardPayment: (data: Omit<CardPayment, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   deleteCardPayment: (id: string) => Promise<void>;
 
   saveInstallment: (data: Omit<InstallmentPlan, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>, existingId?: string) => Promise<void>;
-  payInstallmentMonth: (installment: InstallmentPlan, payFromAccountId?: string) => Promise<void>;
+  payInstallmentMonth: (installment: InstallmentPlan, options?: PayInstallmentOptions) => Promise<void>;
   deleteInstallment: (id: string) => Promise<void>;
 
   saveCategory: (data: Omit<Category, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>, existingId?: string) => Promise<void>;
@@ -490,7 +495,7 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
     }
     for (const col of collections) {
       if (!col.accountId || !(col.accountId in map)) continue;
-      map[col.accountId] += col.amount;
+      map[col.accountId] += col.direction === 'payment' ? -col.amount : col.amount;
     }
     for (const exp of expenses) {
       if (exp.paymentMethod === 'cash' && exp.accountId && exp.accountId in map) {
@@ -593,9 +598,19 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
           periodSpent += slices.reduce((s, sl) => s + sl.amount, 0);
         }
       }
-      const personCollections = collections.filter((c) => c.personId === person.id);
+      const personEntries = collections.filter((c) => c.personId === person.id);
+      const personCollections = personEntries.filter(
+        (c) => (c.direction ?? 'collection') === 'collection',
+      );
+      const personOutgoingPayments = personEntries.filter((c) => c.direction === 'payment');
+
       const totalCollected = personCollections.reduce((sum, c) => sum + c.amount, 0);
       const periodCollected = personCollections
+        .filter((c) => isMonthInPeriod(c.periodMonth || c.date.slice(0, 7), periodPreset, anchorMonth))
+        .reduce((sum, c) => sum + c.amount, 0);
+
+      const totalPaidToPerson = personOutgoingPayments.reduce((sum, c) => sum + c.amount, 0);
+      const periodPaidToPerson = personOutgoingPayments
         .filter((c) => isMonthInPeriod(c.periodMonth || c.date.slice(0, 7), periodPreset, anchorMonth))
         .reduce((sum, c) => sum + c.amount, 0);
 
@@ -621,16 +636,24 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
         openingBalance: Number(openingBalance.toFixed(2)),
         totalSpent: Number(totalSpent.toFixed(2)),
         totalCollected: Number(totalCollected.toFixed(2)),
+        totalPaidToPerson: Number(totalPaidToPerson.toFixed(2)),
         totalPaidByPerson: Number(totalPaidByPerson.toFixed(2)),
         remainingReceivable: Number(
-          (openingBalance + totalSpent - totalCollected - totalPaidByPerson).toFixed(2),
+          (
+            openingBalance +
+            totalSpent +
+            totalPaidToPerson -
+            totalCollected -
+            totalPaidByPerson
+          ).toFixed(2),
         ),
         transactionCount: personExpenses.length,
         periodSpent: Number(periodSpent.toFixed(2)),
         periodCollected: Number(periodCollected.toFixed(2)),
+        periodPaidToPerson: Number(periodPaidToPerson.toFixed(2)),
         periodPaidByPerson: Number(periodPaidByPerson.toFixed(2)),
         periodRemaining: Number(
-          (periodSpent - periodCollected - periodPaidByPerson).toFixed(2),
+          (periodSpent + periodPaidToPerson - periodCollected - periodPaidByPerson).toFixed(2),
         ),
         periodTransactionCount,
       };
@@ -1632,29 +1655,40 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
   );
 
   const saveCollection = useCallback(
-    async (data: Omit<CollectionEntry, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => {
+    async (
+      data: Omit<CollectionEntry, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+      existingId?: string,
+    ) => {
       const uid = requireUid();
-      const id = generateDocId();
+      const id = existingId ? sanitizeId(existingId) : generateDocId();
       const path = `users/${uid}/collections/${id}`;
+      const direction: CollectionDirection = data.direction === 'payment' ? 'payment' : 'collection';
       const safeDate = BLUEPRINT_LIMITS.dateRegex.test(data.date) ? data.date : getTodayDateStr();
       const safePeriod = BLUEPRINT_LIMITS.monthRegex.test(data.periodMonth)
         ? data.periodMonth
         : safeDate.slice(0, 7);
+      const payload = {
+        ownerId: uid,
+        personId: sanitizeId(data.personId),
+        direction,
+        amount: Math.max(0.01, Number(data.amount) || 0.01),
+        date: safeDate,
+        periodMonth: safePeriod,
+        note: clampStr(data.note, BLUEPRINT_LIMITS.noteMax, ''),
+        accountId: sanitizeId(data.accountId),
+        updatedAt: serverTimestamp(),
+      };
       try {
-        await setDoc(doc(db, path), {
-          ownerId: uid,
-          personId: sanitizeId(data.personId),
-          amount: Math.max(0.01, Number(data.amount) || 0.01),
-          date: safeDate,
-          periodMonth: safePeriod,
-          note: clampStr(data.note, BLUEPRINT_LIMITS.noteMax, ''),
-          accountId: sanitizeId(data.accountId),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        pushToast('Tahsilat kaydedildi.');
+        if (existingId) {
+          const { ownerId: _o, ...updateFields } = payload;
+          await updateDoc(doc(db, path), updateFields);
+          pushToast(direction === 'payment' ? 'Kişi ödemesi güncellendi.' : 'Tahsilat güncellendi.');
+        } else {
+          await setDoc(doc(db, path), { ...payload, createdAt: serverTimestamp() });
+          pushToast(direction === 'payment' ? 'Kişiye ödeme kaydedildi.' : 'Tahsilat kaydedildi.');
+        }
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, path);
+        handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, path);
       }
     },
     [requireUid, pushToast],
@@ -1664,14 +1698,15 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
     async (id: string) => {
       const uid = requireUid();
       const path = `users/${uid}/collections/${id}`;
+      const existingItem = collections.find((c) => c.id === id);
       try {
         await deleteDoc(doc(db, path));
-        pushToast('Tahsilat silindi.');
+        pushToast(existingItem?.direction === 'payment' ? 'Kişi ödemesi silindi.' : 'Tahsilat silindi.');
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, path);
       }
     },
-    [requireUid, pushToast],
+    [requireUid, collections, pushToast],
   );
 
   const saveCardPayment = useCallback(
@@ -1750,9 +1785,40 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
   );
 
   const payInstallmentMonth = useCallback(
-    async (installment: InstallmentPlan, payFromAccountId?: string) => {
+    async (installment: InstallmentPlan, options?: PayInstallmentOptions) => {
       const uid = requireUid();
       if (installment.paidMonths >= installment.totalMonths) return;
+
+      const today = getTodayDateStr();
+      const safePeriod =
+        options?.periodMonth && BLUEPRINT_LIMITS.monthRegex.test(options.periodMonth)
+          ? options.periodMonth
+          : BLUEPRINT_LIMITS.monthRegex.test(installment.nextDueDate.slice(0, 7))
+            ? installment.nextDueDate.slice(0, 7)
+            : getCurrentMonthKey();
+
+      let safeDate = options?.date && BLUEPRINT_LIMITS.dateRegex.test(options.date) ? options.date : '';
+      if (!safeDate) {
+        if (safePeriod === today.slice(0, 7)) {
+          safeDate = today;
+        } else {
+          const [py, pm] = safePeriod.split('-').map(Number);
+          const preferredDay = Number(installment.nextDueDate.slice(8, 10)) || 1;
+          const maxDay = new Date(py, pm, 0).getDate();
+          const clampedDay = Math.min(Math.max(1, preferredDay), maxDay);
+          safeDate = `${safePeriod}-${String(clampedDay).padStart(2, '0')}`;
+        }
+      }
+
+      const rawAmount =
+        options?.amount !== undefined ? Number(options.amount) : Number(installment.monthlyAmount);
+      const finalAmount =
+        Number.isFinite(rawAmount) && rawAmount > 0
+          ? Number(rawAmount.toFixed(2))
+          : Math.max(0.01, Number(installment.monthlyAmount) || 0.01);
+
+      const safeAccountId = sanitizeId(options?.accountId || '');
+      const shouldRecordToLedger = options?.recordToLedger !== false;
 
       const batch = writeBatch(db);
       const nextPaid = installment.paidMonths + 1;
@@ -1763,11 +1829,37 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
         updatedAt: serverTimestamp(),
       });
 
-      if (payFromAccountId) {
-        const targetAcc = accounts.find((a) => a.id === payFromAccountId);
+      let createdTx: Transaction | null = null;
+      if (shouldRecordToLedger) {
+        const txId = generateDocId();
+        const txTitle = clampStr(
+          `${installment.title} (${nextPaid}/${installment.totalMonths} Taksit · ${formatMonthLabel(safePeriod)})`,
+          BLUEPRINT_LIMITS.descriptionMax,
+          installment.title,
+        );
+        const txCategory = clampStr(
+          installment.category || 'Diğer',
+          BLUEPRINT_LIMITS.categoryMax,
+          'Diğer',
+        );
+        const txPayload = {
+          ownerId: uid,
+          type: 'expense' as const,
+          title: txTitle,
+          category: txCategory,
+          amount: finalAmount,
+          date: safeDate,
+          accountId: safeAccountId,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        batch.set(doc(db, `users/${uid}/transactions/${txId}`), txPayload);
+        createdTx = { ...txPayload, id: txId };
+      } else if (safeAccountId) {
+        const targetAcc = accounts.find((a) => a.id === safeAccountId);
         if (targetAcc) {
           batch.update(doc(db, `users/${uid}/accounts/${targetAcc.id}`), {
-            openingBalance: Number((targetAcc.openingBalance - installment.monthlyAmount).toFixed(2)),
+            openingBalance: Number((targetAcc.openingBalance - finalAmount).toFixed(2)),
             updatedAt: serverTimestamp(),
           });
         }
@@ -1775,12 +1867,19 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
 
       try {
         await batch.commit();
-        pushToast(`${installment.title} için ${nextPaid}/${installment.totalMonths} taksit ödendi.`);
+        pushToast(
+          shouldRecordToLedger
+            ? `${installment.title} (${nextPaid}/${installment.totalMonths}) — ${formatMonthLabel(safePeriod)} dönemi için ${formatTRY(finalAmount)} ödendi ve Gelir / Gider'e işlendi.`
+            : `${installment.title} için ${nextPaid}/${installment.totalMonths} taksit (${formatMonthLabel(safePeriod)}) ödendi.`,
+        );
+        if (createdTx) {
+          checkBudgetQuotaForMonth(safeDate.slice(0, 7), expenses, [...transactions, createdTx]);
+        }
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `users/${uid}/installments/${installment.id}`);
       }
     },
-    [requireUid, accounts, pushToast],
+    [requireUid, accounts, expenses, transactions, checkBudgetQuotaForMonth, pushToast],
   );
 
   const deleteInstallment = useCallback(
@@ -2255,6 +2354,7 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
         'collections',
         bundle.collections.map((c) => ({
           ...c,
+          direction: c.direction === 'payment' ? 'payment' : 'collection',
           periodMonth: BLUEPRINT_LIMITS.monthRegex.test(c.periodMonth)
             ? c.periodMonth
             : c.date.slice(0, 7),

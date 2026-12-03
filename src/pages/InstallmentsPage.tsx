@@ -2,13 +2,22 @@ import React, { useMemo, useState } from 'react';
 import { CalendarClock, Car, ChevronRight, Home, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { useFinans } from '../context/FinansContext';
 import { InstallmentPlan } from '../types/finance';
-import { formatDateTR, formatTRY, getCurrentMonthKey, getTodayDateStr } from '../lib/format';
+import { addMonths, formatDateTR, formatMonthLabel, formatTRY, getCurrentMonthKey, getTodayDateStr } from '../lib/format';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+
+function buildDateForMonth(monthKey: string, preferredDay: number): string {
+  const [y, m] = monthKey.split('-').map(Number);
+  if (!y || !m) return getTodayDateStr();
+  const maxDay = new Date(y, m, 0).getDate();
+  const clampedDay = Math.min(Math.max(1, preferredDay), maxDay);
+  return `${monthKey}-${String(clampedDay).padStart(2, '0')}`;
+}
 
 export function InstallmentsPage() {
   const {
     installments,
     accounts,
+    anchorMonth,
     saveInstallment,
     payInstallmentMonth,
     deleteInstallment,
@@ -32,8 +41,28 @@ export function InstallmentsPage() {
 
   const [payModalPlan, setPayModalPlan] = useState<InstallmentPlan | null>(null);
   const [payAccountId, setPayAccountId] = useState('');
+  const [payPeriodMonth, setPayPeriodMonth] = useState(getCurrentMonthKey());
+  const [payDate, setPayDate] = useState(getTodayDateStr());
+  const [payAmount, setPayAmount] = useState('');
+  const [payRecordToLedger, setPayRecordToLedger] = useState(true);
+  const [payingSubmitting, setPayingSubmitting] = useState(false);
 
   const [deleteTarget, setDeleteTarget] = useState<InstallmentPlan | null>(null);
+
+  const payMonthOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (let i = -6; i <= 12; i++) {
+      set.add(addMonths(anchorMonth, i));
+    }
+    const dueMonth = payModalPlan?.nextDueDate.slice(0, 7);
+    if (dueMonth && /^\d{4}-\d{2}$/.test(dueMonth)) {
+      set.add(dueMonth);
+    }
+    if (/^\d{4}-\d{2}$/.test(payPeriodMonth)) {
+      set.add(payPeriodMonth);
+    }
+    return Array.from(set).sort();
+  }, [anchorMonth, payModalPlan, payPeriodMonth]);
 
   const activeList = useMemo(
     () => installments.filter((i) => i.paidMonths < i.totalMonths),
@@ -302,8 +331,21 @@ export function InstallmentsPage() {
                     type="button"
                     disabled={isCompleted}
                     onClick={() => {
+                      const today = getTodayDateStr();
+                      const dueMonth = plan.nextDueDate.slice(0, 7);
+                      const defaultPeriod = /^\d{4}-\d{2}$/.test(dueMonth) ? dueMonth : anchorMonth;
+                      const preferredDay = Number(plan.nextDueDate.slice(8, 10)) || 1;
+                      const defaultDate =
+                        defaultPeriod === today.slice(0, 7)
+                          ? today
+                          : buildDateForMonth(defaultPeriod, preferredDay);
+
                       setPayModalPlan(plan);
                       setPayAccountId(plan.accountId || '');
+                      setPayPeriodMonth(defaultPeriod);
+                      setPayDate(defaultDate);
+                      setPayAmount(String(plan.monthlyAmount));
+                      setPayRecordToLedger(true);
                     }}
                     className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500/12 hover:bg-emerald-500/20 border border-emerald-500/25 px-3 py-2 text-xs font-semibold text-emerald-500 transition-colors disabled:opacity-40"
                   >
@@ -513,9 +555,14 @@ export function InstallmentsPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
           <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1322] p-6 shadow-2xl">
             <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
-              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Taksit Ödemesi — {payModalPlan.title}
-              </h2>
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Taksit Ödemesi — {payModalPlan.title}
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  {payModalPlan.paidMonths + 1} / {payModalPlan.totalMonths}. taksit ödemesi
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setPayModalPlan(null)}
@@ -524,15 +571,90 @@ export function InstallmentsPage() {
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="mt-4 space-y-4">
-              <div className="rounded-xl bg-slate-50 dark:bg-[#11192b] p-3.5 text-sm flex items-center justify-between">
-                <span className="text-slate-600 dark:text-slate-400">
-                  {payModalPlan.paidMonths + 1}. Taksit Tutarı
-                </span>
-                <span className="font-bold font-mono-num text-slate-900 dark:text-slate-100">
-                  {formatTRY(payModalPlan.monthlyAmount)}
-                </span>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const parsedAmount = Number(payAmount);
+                if (!Number.isFinite(parsedAmount) || parsedAmount <= 0 || payingSubmitting) return;
+                setPayingSubmitting(true);
+                try {
+                  await payInstallmentMonth(payModalPlan, {
+                    accountId: payAccountId || undefined,
+                    periodMonth: payPeriodMonth,
+                    date: payDate,
+                    amount: parsedAmount,
+                    recordToLedger: payRecordToLedger,
+                  });
+                  setPayModalPlan(null);
+                } finally {
+                  setPayingSubmitting(false);
+                }
+              }}
+              className="mt-4 space-y-4"
+            >
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                  Ödenecek Tutar (TL)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  required
+                  value={payAmount}
+                  onChange={(e) => setPayAmount(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm font-bold font-mono-num text-slate-900 dark:text-slate-100"
+                />
               </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                    Hangi Dönem İçin?
+                  </label>
+                  <select
+                    value={payPeriodMonth}
+                    onChange={(e) => {
+                      const nextPeriod = e.target.value;
+                      const today = getTodayDateStr();
+                      const preferredDay = Number(payModalPlan.nextDueDate.slice(8, 10)) || 1;
+                      setPayPeriodMonth(nextPeriod);
+                      setPayDate(
+                        nextPeriod === today.slice(0, 7)
+                          ? today
+                          : buildDateForMonth(nextPeriod, preferredDay),
+                      );
+                    }}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                  >
+                    {payMonthOptions.map((m) => (
+                      <option key={m} value={m}>
+                        {formatMonthLabel(m)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                    Ödeme / Kayıt Tarihi
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={payDate}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPayDate(val);
+                      if (/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+                        setPayPeriodMonth(val.slice(0, 7));
+                      }
+                    }}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#11192b] px-2.5 py-2 text-xs text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
                   Hangi hesaptan ödensin? (Opsiyonel)
@@ -550,6 +672,22 @@ export function InstallmentsPage() {
                   ))}
                 </select>
               </div>
+
+              <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11192b] p-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={payRecordToLedger}
+                  onChange={(e) => setPayRecordToLedger(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 dark:border-slate-700 accent-emerald-500"
+                />
+                <span className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                  <span className="font-semibold text-slate-900 dark:text-slate-100 block">
+                    Gelir / Gider bölümüne gider olarak yansıt
+                  </span>
+                  Seçilen dönem ({formatMonthLabel(payPeriodMonth)}) giderlerine ve analizlere otomatik eklenir.
+                </span>
+              </label>
+
               <div className="flex justify-end gap-2.5 pt-2">
                 <button
                   type="button"
@@ -559,17 +697,14 @@ export function InstallmentsPage() {
                   İptal
                 </button>
                 <button
-                  type="button"
-                  onClick={async () => {
-                    await payInstallmentMonth(payModalPlan, payAccountId || undefined);
-                    setPayModalPlan(null);
-                  }}
-                  className="rounded-xl bg-emerald-500 hover:bg-emerald-600 px-5 py-2 text-sm font-semibold text-white"
+                  type="submit"
+                  disabled={payingSubmitting || !Number(payAmount) || Number(payAmount) <= 0}
+                  className="rounded-xl bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 px-5 py-2 text-sm font-semibold text-white"
                 >
-                  Ödemeyi Onayla
+                  {payingSubmitting ? 'Kaydediliyor...' : 'Ödemeyi Onayla'}
                 </button>
               </div>
-            </div>
+            </form>
           </div>
         </div>
       )}

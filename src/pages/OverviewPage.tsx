@@ -155,7 +155,11 @@ export function OverviewPage() {
         .reduce((s, sl) => s + sl.amount, 0);
 
       const collected = collections
-        .filter((c) => (c.periodMonth || c.date.slice(0, 7)) === mKey)
+        .filter(
+          (c) =>
+            (c.direction ?? 'collection') === 'collection' &&
+            (c.periodMonth || c.date.slice(0, 7)) === mKey,
+        )
         .reduce((s, c) => s + c.amount, 0);
 
       return {
