@@ -18,7 +18,6 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
-        // Eski service worker'ın kırık sürümü önbellekte tutmasını engeller
         registerType: 'autoUpdate',
         includeAssets: [
           'icon.svg',
@@ -102,9 +101,6 @@ export default defineConfig(() => {
           enabled: false,
         },
       }),
-      // Copies src/assets into dist/ so root-relative URLs like
-      // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
@@ -128,7 +124,11 @@ export default defineConfig(() => {
     },
     server: {
       allowedHosts: true as const,
-      // HMR is disabled in AI Studio via DISABLE_HMR env var.
-      // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
-      // Disable file watching when
+      watch: process.env.DISABLE_HMR === 'true' ? null : {},
+    },
+    preview: {
+      allowedHosts: true as const,
+    },
+  };
+});
