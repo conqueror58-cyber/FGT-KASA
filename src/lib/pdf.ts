@@ -67,6 +67,15 @@ async function fetchFontBase64(url: string): Promise<string> {
   }
   const buffer = await res.arrayBuffer();
   const bytes = new Uint8Array(buffer);
+  const isTtf =
+    bytes.length > 4 &&
+    bytes[0] === 0x00 &&
+    bytes[1] === 0x01 &&
+    bytes[2] === 0x00 &&
+    bytes[3] === 0x00;
+  if (!isTtf) {
+    throw new Error(`Geçersiz font dosyası: ${url}`);
+  }
   let binary = '';
   const chunkSize = 0x8000;
   for (let i = 0; i < bytes.length; i += chunkSize) {
@@ -75,12 +84,23 @@ async function fetchFontBase64(url: string): Promise<string> {
   return btoa(binary);
 }
 
+function getFontAssetUrl(fileName: string): string {
+  const base = import.meta.env.BASE_URL || '/';
+  const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+  return `${normalizedBase}fonts/${fileName}`;
+}
+
 function getNotoFonts(): Promise<{ regular: string; bold: string }> {
   if (!cachedFontsPromise) {
     cachedFontsPromise = Promise.all([
-      fetchFontBase64('/fonts/NotoSans-Regular.ttf'),
-      fetchFontBase64('/fonts/NotoSans-Bold.ttf'),
-    ]).then(([regular, bold]) => ({ regular, bold }));
+      fetchFontBase64(getFontAssetUrl('NotoSans-Regular.ttf')),
+      fetchFontBase64(getFontAssetUrl('NotoSans-Bold.ttf')),
+    ])
+      .then(([regular, bold]) => ({ regular, bold }))
+      .catch((err) => {
+        cachedFontsPromise = null;
+        throw err;
+      });
   }
   return cachedFontsPromise;
 }
@@ -121,18 +141,7 @@ export async function exportPersonStatementPdf(
     format: 'a4',
   });
 
-  try {
-    const fonts = await getNotoFonts();
-    doc.addFileToVFS('NotoSans-Regular.ttf', fonts.regular);
-    doc.addFont('NotoSans-Regular.ttf', 'NotoSans', 'normal');
-    doc.addFileToVFS('NotoSans-Bold.ttf', fonts.bold);
-    doc.addFont('NotoSans-Bold.ttf', 'NotoSans', 'bold');
-    doc.setFont('NotoSans', 'normal');
-  } catch {
-    // Fallback to default font if local font file could not be loaded
-  }
-
-  const fontFamily = doc.getFontList().NotoSans ? 'NotoSans' : 'helvetica';
+  const fontFamily = await applyNotoFonts(doc);
   const pageWidth = doc.internal.pageSize.getWidth();
   const margin = 8;
   const contentWidth = pageWidth - margin * 2;
@@ -331,17 +340,18 @@ export async function exportPersonStatementPdf(
   } else {
     autoTable(doc, {
       startY: cursorY,
-      margin: { left: margin, right: margin },
+      margin: { left: margin, right: margin, bottom: 14 },
       styles: {
         font: fontFamily,
         fontSize: 7.8,
-        cellPadding: { top: 2.1, right: 1.6, bottom: 2.1, left: 1.6 },
+        cellPadding: { top: 2.1, right: 1.5, bottom: 2.1, left: 1.5 },
         textColor: [30, 41, 59],
         lineColor: [226, 232, 240],
         lineWidth: 0.2,
         overflow: 'linebreak',
       },
       headStyles: {
+        font: fontFamily,
         fillColor: [15, 23, 42],
         textColor: [255, 255, 255],
         fontStyle: 'bold',
@@ -350,14 +360,14 @@ export async function exportPersonStatementPdf(
       alternateRowStyles: {
         fillColor: [248, 250, 252],
       },
-      // Total contentWidth = 194mm -> 18.5 + 21.5 + 90 + 21 + 21 + 22 = 194mm
+      // Total contentWidth = 194mm -> 19 + 24 + 73 + 26 + 26 + 26 = 194mm
       columnStyles: {
-        0: { cellWidth: 18.5 },
-        1: { cellWidth: 21.5 },
-        2: { cellWidth: 90 },
-        3: { cellWidth: 21, halign: 'right' },
-        4: { cellWidth: 21, halign: 'right' },
-        5: { cellWidth: 22, halign: 'right', fontStyle: 'bold' },
+        0: { cellWidth: 19 },
+        1: { cellWidth: 24 },
+        2: { cellWidth: 73 },
+        3: { cellWidth: 26, halign: 'right' },
+        4: { cellWidth: 26, halign: 'right' },
+        5: { cellWidth: 26, halign: 'right', fontStyle: 'bold' },
       },
       head: [['Tarih', 'Dönem', 'Açıklama', 'Borç', 'Alacak', 'Bakiye']],
       body: ledgerRows.map((row) => [
@@ -377,6 +387,7 @@ export async function exportPersonStatementPdf(
         formatTRY(runningBalance),
       ]],
       footStyles: {
+        font: fontFamily,
         fillColor: [241, 245, 249],
         textColor: [15, 23, 42],
         fontStyle: 'bold',
@@ -632,16 +643,16 @@ export async function exportExpensesPdf(params: {
       alternateRowStyles: {
         fillColor: [248, 250, 252],
       },
-      // Total contentWidth = 281mm -> 22 + 26 + 95 + 28 + 38 + 30 + 18 + 24 = 281mm
+      // Total contentWidth = 281mm -> 22 + 26 + 91 + 28 + 38 + 30 + 18 + 28 = 281mm
       columnStyles: {
         0: { cellWidth: 22 },
         1: { cellWidth: 26 },
-        2: { cellWidth: 95 },
+        2: { cellWidth: 91 },
         3: { cellWidth: 28 },
         4: { cellWidth: 38 },
         5: { cellWidth: 30 },
         6: { cellWidth: 18 },
-        7: { cellWidth: 24, halign: 'right', fontStyle: 'bold' },
+        7: { cellWidth: 28, halign: 'right', fontStyle: 'bold' },
       },
       head: [['Tarih', 'Dönem', 'Açıklama', 'Kategori', 'Kart / Hesap', 'Kişi', 'Taksit', 'Tutar']],
       body: rows.map((r) => r.cells),
@@ -834,14 +845,14 @@ export async function exportSingleCardMovementsPdf(params: {
           fontSize: 8,
         },
         alternateRowStyles: { fillColor: [248, 250, 252] },
-        // Total = 194mm -> 20 + 72 + 28 + 26 + 24 + 24 = 194mm
+        // Total = 194mm -> 20 + 70 + 28 + 26 + 24 + 26 = 194mm
         columnStyles: {
           0: { cellWidth: 20 },
-          1: { cellWidth: 72 },
+          1: { cellWidth: 70 },
           2: { cellWidth: 28 },
           3: { cellWidth: 26 },
           4: { cellWidth: 24 },
-          5: { cellWidth: 24, halign: 'right', fontStyle: 'bold' },
+          5: { cellWidth: 26, halign: 'right', fontStyle: 'bold' },
         },
         head: [['Tarih', 'Açıklama', 'Kategori', 'Kişi', 'Taksit', 'Tutar']],
         body: slices.map((sl) => {
@@ -955,14 +966,14 @@ export async function exportSingleCardMovementsPdf(params: {
           fontSize: 8,
         },
         alternateRowStyles: { fillColor: [248, 250, 252] },
-        // 194mm -> 20 + 23 + 75 + 28 + 24 + 24 = 194mm
+        // 194mm -> 20 + 24 + 72 + 28 + 24 + 26 = 194mm
         columnStyles: {
           0: { cellWidth: 20 },
-          1: { cellWidth: 23 },
-          2: { cellWidth: 75 },
+          1: { cellWidth: 24 },
+          2: { cellWidth: 72 },
           3: { cellWidth: 28 },
           4: { cellWidth: 24 },
-          5: { cellWidth: 24, halign: 'right', fontStyle: 'bold' },
+          5: { cellWidth: 26, halign: 'right', fontStyle: 'bold' },
         },
         head: [['Tarih', 'İlk Dönem', 'Açıklama', 'Kategori', 'Taksit', 'Tutar']],
         body: sortedExps.map((exp) => {
