@@ -272,53 +272,40 @@ export function PeoplePage() {
 
     const expenseRows: PersonStatementExpenseRow[] = [];
     for (const exp of personExpenses) {
-      if (stmtMode === 'all_time' || stmtMode === 'date_range') {
-        if (
-          stmtMode === 'date_range' &&
-          (exp.date < normalizedDateRange.start || exp.date > normalizedDateRange.end)
-        ) {
+      if (
+        stmtMode === 'date_range' &&
+        (exp.date < normalizedDateRange.start || exp.date > normalizedDateRange.end)
+      ) {
+        continue;
+      }
+      const slices = getExpenseInstallmentSlices(exp);
+      for (const sl of slices) {
+        if (stmtMode !== 'all_time' && stmtMode !== 'date_range' && !matchesStatementMonth(sl.dueMonth)) {
           continue;
         }
-        const effectiveTotal = getSignedExpenseAmount(exp);
         expenseRows.push({
-          id: exp.id,
+          id: `${exp.id}-slice-${sl.sliceIndex}`,
           date: exp.date,
-          dueMonth: exp.dueMonth,
+          dueMonth: sl.dueMonth,
           description: exp.description,
           category: exp.category,
           paymentLabel: resolvePaymentLabel(exp),
           installmentLabel:
-            exp.installmentCount > 1
-              ? `${exp.installmentCount} ${exp.entryType === 'refund' ? 'dönem iade' : 'taksit'}`
+            sl.totalSlices > 1
+              ? `${sl.sliceIndex}/${sl.totalSlices} ${exp.entryType === 'refund' ? 'iade' : 'taksit'}`
               : exp.entryType === 'refund'
               ? 'İade'
               : 'Peşin',
-          amount: effectiveTotal,
+          amount: sl.amount,
         });
-      } else {
-        const slices = getExpenseInstallmentSlices(exp);
-        for (const sl of slices) {
-          if (!matchesStatementMonth(sl.dueMonth)) continue;
-          expenseRows.push({
-            id: `${exp.id}-slice-${sl.sliceIndex}`,
-            date: exp.date,
-            dueMonth: sl.dueMonth,
-            description: exp.description,
-            category: exp.category,
-            paymentLabel: resolvePaymentLabel(exp),
-            installmentLabel:
-              sl.totalSlices > 1
-                ? `${sl.sliceIndex}/${sl.totalSlices} ${exp.entryType === 'refund' ? 'iade' : 'taksit'}`
-                : exp.entryType === 'refund'
-                ? 'İade'
-                : 'Peşin',
-            amount: sl.amount,
-          });
-        }
       }
     }
 
-    expenseRows.sort((a, b) => b.date.localeCompare(a.date));
+    expenseRows.sort((a, b) => {
+      const dateCmp = b.date.localeCompare(a.date);
+      if (dateCmp !== 0) return dateCmp;
+      return a.dueMonth.localeCompare(b.dueMonth);
+    });
 
     const filteredCollections = personCollections
       .filter((c) => {
@@ -334,50 +321,37 @@ export function PeoplePage() {
     );
     const personPaymentRows: PersonStatementExpenseRow[] = [];
     for (const exp of personPaidExpenses) {
-      if (stmtMode === 'all_time' || stmtMode === 'date_range') {
-        if (
-          stmtMode === 'date_range' &&
-          (exp.date < normalizedDateRange.start || exp.date > normalizedDateRange.end)
-        ) {
+      if (
+        stmtMode === 'date_range' &&
+        (exp.date < normalizedDateRange.start || exp.date > normalizedDateRange.end)
+      ) {
+        continue;
+      }
+      const slices = getExpenseInstallmentSlices(exp);
+      for (const sl of slices) {
+        if (stmtMode !== 'all_time' && stmtMode !== 'date_range' && !matchesStatementMonth(sl.dueMonth)) {
           continue;
         }
-        const effectiveTotal = getSignedExpenseAmount(exp);
         personPaymentRows.push({
-          id: `payer-${exp.id}`,
+          id: `payer-${exp.id}-slice-${sl.sliceIndex}`,
           date: exp.date,
-          dueMonth: exp.dueMonth,
+          dueMonth: sl.dueMonth,
           description: exp.description,
           category: exp.category,
           paymentLabel: `Kişiler · ${statementPerson.name}`,
           installmentLabel:
-            exp.installmentCount > 1
-              ? `${exp.installmentCount} ${exp.entryType === 'refund' ? 'dönem iade' : 'taksit'}`
-              : exp.entryType === 'refund'
-              ? 'İade'
+            sl.totalSlices > 1
+              ? `${sl.sliceIndex}/${sl.totalSlices} Kişi Ödemesi`
               : 'Kişi Ödemesi',
-          amount: effectiveTotal,
+          amount: sl.amount,
         });
-      } else {
-        const slices = getExpenseInstallmentSlices(exp);
-        for (const sl of slices) {
-          if (!matchesStatementMonth(sl.dueMonth)) continue;
-          personPaymentRows.push({
-            id: `payer-${exp.id}-slice-${sl.sliceIndex}`,
-            date: exp.date,
-            dueMonth: sl.dueMonth,
-            description: exp.description,
-            category: exp.category,
-            paymentLabel: `Kişiler · ${statementPerson.name}`,
-            installmentLabel:
-              sl.totalSlices > 1
-                ? `${sl.sliceIndex}/${sl.totalSlices} Kişi Ödemesi`
-                : 'Kişi Ödemesi',
-            amount: sl.amount,
-          });
-        }
       }
     }
-    personPaymentRows.sort((a, b) => b.date.localeCompare(a.date));
+    personPaymentRows.sort((a, b) => {
+      const dateCmp = b.date.localeCompare(a.date);
+      if (dateCmp !== 0) return dateCmp;
+      return a.dueMonth.localeCompare(b.dueMonth);
+    });
 
     const incomingFiltered = filteredCollections.filter(
       (c) => (c.direction ?? 'collection') === 'collection',

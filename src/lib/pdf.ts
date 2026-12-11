@@ -204,7 +204,10 @@ export async function exportPersonStatementPdf(
       date: row.date,
       periodMonth: row.dueMonth,
       kind: row.amount < 0 ? ('credit' as const) : ('debit' as const),
-      description: row.description,
+      description:
+        row.installmentLabel && row.installmentLabel.includes('/')
+          ? `${row.description} (${row.installmentLabel})`
+          : row.description,
       debit: row.amount > 0 ? row.amount : 0,
       credit: row.amount < 0 ? Math.abs(row.amount) : 0,
     })),
@@ -223,17 +226,22 @@ export async function exportPersonStatementPdf(
       date: pp.date,
       periodMonth: pp.dueMonth,
       kind: pp.amount < 0 ? ('debit' as const) : ('credit' as const),
-      description: `Kişi Ödemesi · ${pp.description}`,
+      description:
+        pp.installmentLabel && pp.installmentLabel.includes('/')
+          ? `Kişi Ödemesi · ${pp.description} (${pp.installmentLabel})`
+          : `Kişi Ödemesi · ${pp.description}`,
       debit: pp.amount < 0 ? Math.abs(pp.amount) : 0,
       credit: pp.amount > 0 ? pp.amount : 0,
     })),
   ];
 
-  // Sort chronologically (oldest first so running balance is natural); debits before credits on same date
+  // Sort chronologically (oldest first so running balance is natural); debits before credits on same date, then periodMonth
   datedEntries.sort((a, b) => {
     const dateCmp = a.date.localeCompare(b.date);
     if (dateCmp !== 0) return dateCmp;
     if (a.kind !== b.kind) return a.kind === 'debit' ? -1 : 1;
+    const periodCmp = (a.periodMonth || '').localeCompare(b.periodMonth || '');
+    if (periodCmp !== 0) return periodCmp;
     return a.description.localeCompare(b.description, 'tr-TR');
   });
 

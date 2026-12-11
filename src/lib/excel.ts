@@ -982,6 +982,8 @@ export function exportPersonStatementExcel(params: {
     const dateCmp = a.date.localeCompare(b.date);
     if (dateCmp !== 0) return dateCmp;
     if (a.kind !== b.kind) return a.kind === 'debit' ? -1 : 1;
+    const periodCmp = (a.periodMonth || '').localeCompare(b.periodMonth || '');
+    if (periodCmp !== 0) return periodCmp;
     return a.description.localeCompare(b.description, 'tr-TR');
   });
 
