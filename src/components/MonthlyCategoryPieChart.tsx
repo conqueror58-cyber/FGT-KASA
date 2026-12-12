@@ -3,6 +3,8 @@ import {
   ArrowUpRight,
   ChevronLeft,
   ChevronRight,
+  FileSpreadsheet,
+  FileText,
   PieChart as PieChartIcon,
   RotateCcw,
   X,
@@ -17,6 +19,8 @@ import {
   getCurrentMonthKey,
   getExpenseInstallmentSlices,
 } from '../lib/format';
+import { exportCategoryExpensesToExcel } from '../lib/excel';
+import { exportCategoryExpensesPdf } from '../lib/pdf';
 
 const FALLBACK_PALETTE = [
   '#10b981',
@@ -91,10 +95,11 @@ export function MonthlyCategoryPieChart({
   includeManualLedgerExpenses = true,
   title = 'Kategorilere Göre Aylık Harcama Dağılımı',
 }: MonthlyCategoryPieChartProps) {
-  const { expenses, transactions, categories, creditCards, accounts, people } = useFinans();
+  const { expenses, transactions, categories, creditCards, accounts, people, pushToast } = useFinans();
   const [scope, setScope] = useState<'personal' | 'all'>(defaultScope);
   const [hoveredName, setHoveredName] = useState<string | null>(null);
   const [selectedName, setSelectedName] = useState<string | null>(null);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const cardMap = useMemo(() => new Map(creditCards.map((c) => [c.id, c])), [creditCards]);
   const accountMap = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
@@ -245,6 +250,43 @@ export function MonthlyCategoryPieChart({
     () => (selectedName ? detailsByCategory[selectedName] ?? [] : []),
     [detailsByCategory, selectedName],
   );
+
+  const scopeLabel = scope === 'personal' ? 'Bana Ait' : 'Tüm Harcamalar';
+
+  const handleExportCategoryExcel = () => {
+    if (!selectedDatum || selectedDetails.length === 0) return;
+    try {
+      exportCategoryExpensesToExcel({
+        categoryName: selectedDatum.name,
+        monthKey,
+        scopeLabel,
+        totalAmount: selectedDatum.value,
+        items: selectedDetails,
+      });
+      pushToast(`${selectedDatum.name} harcamaları Excel olarak indirildi.`);
+    } catch {
+      pushToast('Excel oluşturulurken bir hata oluştu.', 'error');
+    }
+  };
+
+  const handleExportCategoryPdf = async () => {
+    if (!selectedDatum || selectedDetails.length === 0) return;
+    setExportingPdf(true);
+    try {
+      await exportCategoryExpensesPdf({
+        categoryName: selectedDatum.name,
+        monthKey,
+        scopeLabel,
+        totalAmount: selectedDatum.value,
+        items: selectedDetails,
+      });
+      pushToast(`${selectedDatum.name} harcamaları PDF olarak indirildi.`);
+    } catch {
+      pushToast('PDF oluşturulurken bir hata oluştu.', 'error');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
 
   return (
     <section className="rounded-2xl border border-slate-200 dark:border-slate-800/80 bg-white dark:bg-[#0c1322] p-5">
@@ -486,7 +528,7 @@ export function MonthlyCategoryPieChart({
       {/* Selected Category Expense Drill-Down List */}
       {selectedDatum && selectedDetails.length > 0 && (
         <div className="mt-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0f1729] p-4">
-          <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-200/80 dark:border-slate-800">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200/80 dark:border-slate-800">
             <div className="flex items-center gap-2.5 min-w-0">
               <span
                 className="h-3 w-3 rounded-xs shrink-0"
@@ -501,14 +543,33 @@ export function MonthlyCategoryPieChart({
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setSelectedName(null)}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 transition-colors shrink-0"
-            >
-              <X className="h-3.5 w-3.5" />
-              Kapat
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleExportCategoryExcel}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1322] hover:bg-slate-100 dark:hover:bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-500" />
+                Excel İndir
+              </button>
+              <button
+                type="button"
+                onClick={handleExportCategoryPdf}
+                disabled={exportingPdf}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1322] hover:bg-slate-100 dark:hover:bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap disabled:opacity-50"
+              >
+                <FileText className="h-3.5 w-3.5 text-rose-500" />
+                {exportingPdf ? 'Hazırlanıyor...' : 'PDF İndir'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedName(null)}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 transition-colors shrink-0"
+              >
+                <X className="h-3.5 w-3.5" />
+                Kapat
+              </button>
+            </div>
           </div>
 
           <div className="mt-2 divide-y divide-slate-200/70 dark:divide-slate-800/70 max-h-72 overflow-y-auto pr-1">

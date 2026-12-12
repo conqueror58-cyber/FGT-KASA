@@ -1434,3 +1434,155 @@ export async function exportAllCardsMovementsPdf(params: {
   doc.save(`FinansTakip_Kart_Hareketleri_${selectedMonth}.pdf`);
 }
 
+export async function exportCategoryExpensesPdf(params: {
+  categoryName: string;
+  monthKey: string;
+  scopeLabel: string;
+  totalAmount: number;
+  items: Array<{
+    date: string;
+    title: string;
+    subtitle: string;
+    amount: number;
+    isRefund: boolean;
+  }>;
+}): Promise<void> {
+  const { categoryName, monthKey, scopeLabel, totalAmount, items } = params;
+
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  });
+
+  const fontFamily = await applyNotoFonts(doc);
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const margin = 8;
+  const contentWidth = pageWidth - margin * 2; // 194mm
+  const todayLabel = formatDateTR(getTodayDateStr());
+  const monthLabel = formatMonthLabel(monthKey);
+
+  // Header Band
+  doc.setFillColor(12, 19, 34);
+  doc.rect(0, 0, pageWidth, 26, 'F');
+  doc.setFillColor(16, 185, 129);
+  doc.roundedRect(margin, 6.5, 8, 8, 1.5, 1.5, 'F');
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont(fontFamily, 'bold');
+  doc.setFontSize(13.5);
+  doc.text('FinansTakip', margin + 11, 12.5);
+
+  doc.setFont(fontFamily, 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(148, 163, 184);
+  doc.text(`${categoryName} · Kategori Harcamaları`, margin + 11, 18);
+
+  doc.setFont(fontFamily, 'bold');
+  doc.setFontSize(9);
+  doc.setTextColor(248, 250, 252);
+  doc.text(`Dönem: ${monthLabel}`, pageWidth - margin, 11.5, { align: 'right' });
+
+  doc.setFont(fontFamily, 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(148, 163, 184);
+  doc.text(`Oluşturma: ${todayLabel}`, pageWidth - margin, 17.5, { align: 'right' });
+
+  let cursorY = 33;
+  const kpis = [
+    { label: 'Kategori / Kapsam', value: `${categoryName} (${scopeLabel})`, color: [15, 23, 42] as const },
+    { label: 'İşlem Sayısı', value: `${items.length} işlem`, color: [15, 23, 42] as const },
+    { label: 'Net Harcama Toplamı', value: formatTRY(totalAmount), color: [225, 29, 72] as const },
+  ];
+  const gap = 3;
+  const boxW = (contentWidth - gap * (kpis.length - 1)) / kpis.length;
+  kpis.forEach((box, idx) => {
+    const x = margin + idx * (boxW + gap);
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(x, cursorY, boxW, 17, 2, 2, 'FD');
+    doc.setFont(fontFamily, 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(box.label, x + 3, cursorY + 5.5, { maxWidth: boxW - 6 });
+    doc.setFont(fontFamily, 'bold');
+    doc.setFontSize(9.8);
+    doc.setTextColor(box.color[0], box.color[1], box.color[2]);
+    doc.text(box.value, x + 3, cursorY + 13, { maxWidth: boxW - 6 });
+  });
+
+  cursorY += 23;
+  doc.setFont(fontFamily, 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`${categoryName} — ${monthLabel} Harcamaları (${items.length})`, margin, cursorY);
+  cursorY += 2.5;
+
+  if (items.length === 0) {
+    doc.setFont(fontFamily, 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Bu kategori için harcama bulunmuyor.', margin, cursorY + 6);
+  } else {
+    autoTable(doc, {
+      startY: cursorY,
+      margin: { left: margin, right: margin, bottom: 14 },
+      styles: {
+        font: fontFamily,
+        fontSize: 7.8,
+        cellPadding: { top: 2.1, right: 1.5, bottom: 2.1, left: 1.5 },
+        textColor: [30, 41, 59],
+        lineColor: [226, 232, 240],
+        lineWidth: 0.2,
+        overflow: 'linebreak',
+      },
+      headStyles: {
+        font: fontFamily,
+        fillColor: [15, 23, 42],
+        textColor: [255, 255, 255],
+        fontStyle: 'bold',
+        fontSize: 8,
+      },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      // 194mm -> 22 + 68 + 60 + 18 + 26 = 194mm
+      columnStyles: {
+        0: { cellWidth: 22 },
+        1: { cellWidth: 68 },
+        2: { cellWidth: 60 },
+        3: { cellWidth: 18 },
+        4: { cellWidth: 26, halign: 'right', fontStyle: 'bold' },
+      },
+      head: [['Tarih', 'Açıklama', 'Detay / Ödeme', 'Tür', 'Tutar']],
+      body: items.map((item) => [
+        formatDateTR(item.date),
+        item.title,
+        item.subtitle,
+        item.isRefund ? 'İade' : 'Harcama',
+        item.isRefund ? `-${formatTRY(Math.abs(item.amount))}` : formatTRY(item.amount),
+      ]),
+      foot: [['', `NET TOPLAM (${items.length} işlem)`, '', '', formatTRY(totalAmount)]],
+      footStyles: {
+        font: fontFamily,
+        fillColor: [241, 245, 249],
+        textColor: [15, 23, 42],
+        fontStyle: 'bold',
+        fontSize: 8,
+      },
+      didParseCell: (data) => {
+        if ((data.section === 'head' || data.section === 'foot') && data.column.index === 4) {
+          data.cell.styles.halign = 'right';
+        }
+        if (data.section === 'body' && data.column.index === 4) {
+          const item = items[data.row.index];
+          if (item?.isRefund) {
+            data.cell.styles.textColor = [5, 150, 105];
+          }
+        }
+      },
+    });
+  }
+
+  addPageFooters(doc, fontFamily, margin, `FinansTakip · ${categoryName} (${monthLabel}) · ${todayLabel}`);
+  const catSlug = sanitizeFileSlug(categoryName) || 'Kategori';
+  doc.save(`FinansTakip_${catSlug}_${monthKey}.pdf`);
+}

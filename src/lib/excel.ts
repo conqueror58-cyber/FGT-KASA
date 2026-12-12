@@ -1155,3 +1155,50 @@ export function exportPersonStatementExcel(params: {
   XLSX.writeFile(wb, `${personSlug}_Ekstre_${periodSlug}.xlsx`);
 }
 
+export interface CategoryExpenseExportItem {
+  date: string;
+  title: string;
+  subtitle: string;
+  amount: number;
+  isRefund: boolean;
+}
+
+export function exportCategoryExpensesToExcel(params: {
+  categoryName: string;
+  monthKey: string;
+  scopeLabel: string;
+  totalAmount: number;
+  items: CategoryExpenseExportItem[];
+}): void {
+  const { categoryName, monthKey, scopeLabel, totalAmount, items } = params;
+  const wb = XLSX.utils.book_new();
+  const monthLabel = formatMonthLabel(monthKey);
+
+  const headers = ['Tarih', 'Açıklama', 'Detay / Ödeme Şekli', 'Tür', 'Tutar (TL)'];
+  const rows = items.map((item) => [
+    formatDateTR(item.date),
+    item.title,
+    item.subtitle,
+    item.isRefund ? 'İade' : 'Harcama',
+    item.amount,
+  ]);
+
+  const aoa: unknown[][] = [
+    ['Kategori', categoryName, '', 'Dönem', monthLabel],
+    ['Kapsam', scopeLabel, '', 'İşlem Sayısı', items.length],
+    ['Net Toplam (TL)', totalAmount, '', 'Oluşturma Tarihi', formatDateTR(getTodayDateStr())],
+    [],
+    headers,
+    ...rows,
+    [],
+    ['', `NET TOPLAM (${items.length} işlem)`, '', '', totalAmount],
+  ];
+
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = autoSizeColumns(aoa);
+  XLSX.utils.book_append_sheet(wb, ws, 'Kategori_Harcamalari');
+
+  const catSlug = sanitizeExcelFileSlug(categoryName) || 'Kategori';
+  XLSX.writeFile(wb, `FinansTakip_${catSlug}_${monthKey}.xlsx`);
+}
+
