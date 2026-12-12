@@ -1,9 +1,17 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, PieChart as PieChartIcon } from 'lucide-react';
+import {
+  ArrowUpRight,
+  ChevronLeft,
+  ChevronRight,
+  PieChart as PieChartIcon,
+  RotateCcw,
+  X,
+} from 'lucide-react';
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
 import { useFinans } from '../context/FinansContext';
 import {
   addMonths,
+  formatDateTR,
   formatMonthLabel,
   formatTRY,
   getCurrentMonthKey,
@@ -29,6 +37,15 @@ export interface CategoryPieDatum {
   percent: number;
   count: number;
   color: string;
+}
+
+interface CategoryDetailItem {
+  id: string;
+  date: string;
+  title: string;
+  subtitle: string;
+  amount: number;
+  isRefund: boolean;
 }
 
 interface TooltipProps {
@@ -74,10 +91,14 @@ export function MonthlyCategoryPieChart({
   includeManualLedgerExpenses = true,
   title = 'Kategorilere Göre Aylık Harcama Dağılımı',
 }: MonthlyCategoryPieChartProps) {
-  const { expenses, transactions, categories } = useFinans();
+  const { expenses, transactions, categories, creditCards, accounts, people } = useFinans();
   const [scope, setScope] = useState<'personal' | 'all'>(defaultScope);
   const [hoveredName, setHoveredName] = useState<string | null>(null);
   const [selectedName, setSelectedName] = useState<string | null>(null);
+
+  const cardMap = useMemo(() => new Map(creditCards.map((c) => [c.id, c])), [creditCards]);
+  const accountMap = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
+  const personMap = useMemo(() => new Map(people.map((p) => [p.id, p])), [people]);
 
   const colorByCategory = useMemo(() => {
     const map = new Map<string, string>();
@@ -92,8 +113,9 @@ export function MonthlyCategoryPieChart({
     return map;
   }, [categories]);
 
-  const { chartData, totalAmount, refundOffsetTotal } = useMemo(() => {
+  const { chartData, totalAmount, refundOffsetTotal, detailsByCategory } = useMemo(() => {
     const bucket: Record<string, { total: number; count: number }> = {};
+    const details: Record<string, CategoryDetailItem[]> = {};
     let refundTotal = 0;
 
     for (const exp of expenses) {
@@ -108,6 +130,45 @@ export function MonthlyCategoryPieChart({
         if (sl.amount < 0) {
           refundTotal = Number((refundTotal + Math.abs(sl.amount)).toFixed(2));
         }
+
+        const card = exp.cardId ? cardMap.get(exp.cardId) : undefined;
+        const acc = exp.accountId ? accountMap.get(exp.accountId) : undefined;
+        const payer = exp.payerPersonId ? personMap.get(exp.payerPersonId) : undefined;
+        const person = exp.personId ? personMap.get(exp.personId) : undefined;
+        const channelLabel =
+          exp.paymentMethod === 'card'
+            ? card
+              ? `${card.bankName} · ${card.cardLabel}`
+              : 'Kredi Kartı'
+            : exp.paymentMethod === 'person'
+            ? payer
+              ? `Kişiler · ${payer.name}`
+              : 'Kişiler'
+            : acc
+            ? acc.name
+            : 'Nakit / Hesap';
+        const isRefund = sl.amount < 0 || exp.entryType === 'refund';
+        const installmentTag =
+          sl.totalSlices > 1
+            ? `${sl.sliceIndex}/${sl.totalSlices} ${isRefund ? 'iade' : 'taksit'}`
+            : isRefund
+            ? 'İade'
+            : '';
+        const subtitleParts = [
+          channelLabel,
+          person ? person.name : exp.isPersonal ? 'Bana ait' : '',
+          installmentTag,
+        ].filter(Boolean);
+
+        if (!details[cat]) details[cat] = [];
+        details[cat].push({
+          id: `exp-${exp.id}-${sl.sliceIndex}`,
+          date: exp.date,
+          title: exp.description || cat,
+          subtitle: subtitleParts.join(' · '),
+          amount: sl.amount,
+          isRefund,
+        });
       }
     }
 
@@ -118,7 +179,22 @@ export function MonthlyCategoryPieChart({
         if (!bucket[cat]) bucket[cat] = { total: 0, count: 0 };
         bucket[cat].total = Number((bucket[cat].total + tx.amount).toFixed(2));
         bucket[cat].count += 1;
+
+        const acc = tx.accountId ? accountMap.get(tx.accountId) : undefined;
+        if (!details[cat]) details[cat] = [];
+        details[cat].push({
+          id: `tx-${tx.id}`,
+          date: tx.date,
+          title: tx.title || cat,
+          subtitle: `Gelir/Gider · ${acc ? acc.name : 'Hesap İşlemi'}`,
+          amount: tx.amount,
+          isRefund: false,
+        });
       }
+    }
+
+    for (const key of Object.keys(details)) {
+      details[key].sort((a, b) => b.date.localeCompare(a.date));
     }
 
     const positiveEntries = Object.entries(bucket)
@@ -138,13 +214,36 @@ export function MonthlyCategoryPieChart({
       };
     });
 
-    return { chartData: data, totalAmount: sum, refundOffsetTotal: refundTotal };
-  }, [expenses, transactions, scope, monthKey, includeManualLedgerExpenses, colorByCategory]);
+    return {
+      chartData: data,
+      totalAmount: sum,
+      refundOffsetTotal: refundTotal,
+      detailsByCategory: details,
+    };
+  }, [
+    expenses,
+    transactions,
+    scope,
+    monthKey,
+    includeManualLedgerExpenses,
+    colorByCategory,
+    cardMap,
+    accountMap,
+    personMap,
+  ]);
 
   const activeCategoryName = hoveredName ?? selectedName;
   const activeDatum = useMemo(
     () => chartData.find((d) => d.name === activeCategoryName) ?? null,
     [chartData, activeCategoryName],
+  );
+  const selectedDatum = useMemo(
+    () => (selectedName ? chartData.find((d) => d.name === selectedName) ?? null : null),
+    [chartData, selectedName],
+  );
+  const selectedDetails = useMemo(
+    () => (selectedName ? detailsByCategory[selectedName] ?? [] : []),
+    [detailsByCategory, selectedName],
   );
 
   return (
@@ -305,6 +404,7 @@ export function MonthlyCategoryPieChart({
           <div className="lg:col-span-7 divide-y divide-slate-200/70 dark:divide-slate-800/70">
             {chartData.map((cat) => {
               const isActive = activeCategoryName === cat.name;
+              const isSelected = selectedName === cat.name;
               return (
                 <button
                   key={cat.name}
@@ -314,8 +414,10 @@ export function MonthlyCategoryPieChart({
                   onClick={() =>
                     setSelectedName((prev) => (prev === cat.name ? null : cat.name))
                   }
-                  className={`w-full flex items-center justify-between gap-3 py-2.5 px-2 text-left transition-colors rounded-lg ${
-                    isActive
+                  className={`w-full flex items-center justify-between gap-3 py-2.5 px-2 text-left transition-colors rounded-lg cursor-pointer ${
+                    isSelected
+                      ? 'bg-slate-100 dark:bg-slate-800/70 ring-1 ring-emerald-500/40'
+                      : isActive
                       ? 'bg-slate-100/80 dark:bg-slate-800/50'
                       : 'hover:bg-slate-50 dark:hover:bg-slate-800/30'
                   }`}
@@ -377,6 +479,80 @@ export function MonthlyCategoryPieChart({
                 </div>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Selected Category Expense Drill-Down List */}
+      {selectedDatum && selectedDetails.length > 0 && (
+        <div className="mt-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0f1729] p-4">
+          <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-200/80 dark:border-slate-800">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span
+                className="h-3 w-3 rounded-xs shrink-0"
+                style={{ backgroundColor: selectedDatum.color }}
+              />
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  {selectedDatum.name} — {formatMonthLabel(monthKey)} Harcamaları
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-num">
+                  {selectedDetails.length} işlem · Net Toplam {formatTRY(selectedDatum.value)}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelectedName(null)}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 transition-colors shrink-0"
+            >
+              <X className="h-3.5 w-3.5" />
+              Kapat
+            </button>
+          </div>
+
+          <div className="mt-2 divide-y divide-slate-200/70 dark:divide-slate-800/70 max-h-72 overflow-y-auto pr-1">
+            {selectedDetails.map((item) => (
+              <div
+                key={item.id}
+                className="flex items-center justify-between gap-3 py-2.5 text-sm"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className={`flex h-7 w-7 items-center justify-center rounded-lg shrink-0 ${
+                      item.isRefund
+                        ? 'bg-emerald-500/12 text-emerald-500'
+                        : 'bg-rose-500/12 text-rose-500'
+                    }`}
+                  >
+                    {item.isRefund ? (
+                      <RotateCcw className="h-3.5 w-3.5" />
+                    ) : (
+                      <ArrowUpRight className="h-3.5 w-3.5" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                      {item.title}
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                      {formatDateTR(item.date)} · {item.subtitle}
+                    </div>
+                  </div>
+                </div>
+                <span
+                  className={`font-mono-num font-semibold shrink-0 ${
+                    item.isRefund
+                      ? 'text-emerald-500'
+                      : 'text-slate-900 dark:text-slate-100'
+                  }`}
+                >
+                  {item.isRefund
+                    ? `-${formatTRY(Math.abs(item.amount))}`
+                    : formatTRY(item.amount)}
+                </span>
+              </div>
+            ))}
           </div>
         </div>
       )}
