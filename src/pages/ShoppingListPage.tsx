@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Check, Plus, ShoppingCart, Trash2, X } from 'lucide-react';
 import { useFinans } from '../context/FinansContext';
 
@@ -25,6 +25,14 @@ export function ShoppingListPage() {
       setSubmitting(false);
     }
   };
+
+  const sortedItems = useMemo(() => {
+    return [...shoppingItems].sort((a, b) => {
+      const checkedDiff = Number(Boolean(a.checked)) - Number(Boolean(b.checked));
+      if (checkedDiff !== 0) return checkedDiff;
+      return (a.order ?? 0) - (b.order ?? 0);
+    });
+  }, [shoppingItems]);
 
   const checkedCount = shoppingItems.filter((item) => item.checked).length;
   const remainingCount = shoppingItems.length - checkedCount;
@@ -96,7 +104,7 @@ export function ShoppingListPage() {
           </div>
         ) : (
           <ul className="divide-y divide-slate-100 dark:divide-slate-800/70">
-            {shoppingItems.map((item) => (
+            {sortedItems.map((item) => (
               <li
                 key={item.id}
                 className="group flex items-center justify-between gap-3 px-4 sm:px-5 py-1.5 hover:bg-slate-50/80 dark:hover:bg-slate-800/35 transition-colors"
