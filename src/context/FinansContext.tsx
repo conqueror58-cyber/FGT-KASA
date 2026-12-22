@@ -1078,10 +1078,10 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
         if (existingId) {
           const { ownerId: _o, ...updateFields } = payload;
           await updateDoc(doc(db, path), updateFields);
-          pushToast('Harcama güncellendi.');
+          pushToast(entryType === 'refund' ? 'İade kaydı güncellendi.' : 'Harcama güncellendi.');
         } else {
           await setDoc(doc(db, path), { ...payload, createdAt: serverTimestamp() });
-          pushToast('Harcama eklendi.');
+          pushToast(entryType === 'refund' ? 'İade kaydı eklendi.' : 'Harcama eklendi.');
         }
         if (entryType === 'expense') {
           const simulatedExp: Expense = {

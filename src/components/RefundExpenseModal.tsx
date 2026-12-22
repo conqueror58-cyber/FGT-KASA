@@ -87,6 +87,7 @@ export function RefundExpenseModal({ expense, onClose }: RefundExpenseModalProps
 
   const computeSuggestedRefundMonth = (txDate: string) => {
     const baseMonth = txDate.slice(0, 7) || getCurrentMonthKey();
+    if (expense?.paymentMethod !== 'card') return baseMonth;
     const cutoff = card?.cutoffDay || 23;
     const day = Number(txDate.slice(8, 10)) || 1;
     return day > cutoff ? addMonths(baseMonth, 1) : baseMonth;

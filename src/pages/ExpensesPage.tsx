@@ -67,6 +67,7 @@ export function ExpensesPage() {
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
+  const [entryType, setEntryType] = useState<'expense' | 'refund'>('expense');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('card');
   const [description, setDescription] = useState('');
   const [cardId, setCardId] = useState('');
@@ -91,6 +92,7 @@ export function ExpensesPage() {
   const [submitting, setSubmitting] = useState(false);
   const [descFocused, setDescFocused] = useState(false);
   const [dueMonthTouched, setDueMonthTouched] = useState(false);
+  const descriptionInputRef = useRef<HTMLInputElement>(null);
   const amountInputRef = useRef<HTMLInputElement>(null);
 
   const [deleteTarget, setDeleteTarget] = useState<Expense | null>(null);
@@ -195,8 +197,9 @@ export function ExpensesPage() {
     return day > cutoff ? addMonths(baseMonth, 1) : baseMonth;
   };
 
-  const openAddModal = () => {
+  const openAddModal = (initialType: 'expense' | 'refund' = 'expense') => {
     setEditingExpense(null);
+    setEntryType(initialType);
     setPaymentMethod('card');
     setDescription('');
     setDescFocused(false);
@@ -222,8 +225,28 @@ export function ExpensesPage() {
     setModalOpen(true);
   };
 
+  const resetFormForNextEntry = () => {
+    setDescription('');
+    setDescFocused(false);
+    setAmount('');
+    setPointsUsed(false);
+    setStatementAmount('');
+    setInstallmentCount('1');
+    setCustomInstallmentsEnabled(false);
+    setCustomInstallments([]);
+    setPersonId('');
+    setIsPersonal(true);
+    setIsSplit(false);
+    setMyShareAmount('');
+    setSplitShares([{ personId: people[0]?.id || '', amount: '' }]);
+    setTimeout(() => {
+      descriptionInputRef.current?.focus();
+    }, 0);
+  };
+
   const openEditModal = (exp: Expense) => {
     setEditingExpense(exp);
+    setEntryType(exp.entryType === 'refund' ? 'refund' : 'expense');
     setPaymentMethod(exp.paymentMethod);
     setDescription(exp.description);
     setDescFocused(false);
@@ -521,7 +544,11 @@ export function ExpensesPage() {
           validPersonShares,
           editingExpense?.id,
         );
-        setModalOpen(false);
+        if (editingExpense) {
+          setModalOpen(false);
+        } else {
+          resetFormForNextEntry();
+        }
       } finally {
         setSubmitting(false);
       }
@@ -548,12 +575,16 @@ export function ExpensesPage() {
           dueMonth,
           isPersonal,
           isPaid: editingExpense?.isPaid ?? false,
-          entryType: editingExpense?.entryType ?? 'expense',
+          entryType: editingExpense ? (editingExpense.entryType ?? 'expense') : entryType,
           refundOfExpenseId: editingExpense?.refundOfExpenseId ?? '',
         },
         editingExpense?.id,
       );
-      setModalOpen(false);
+      if (editingExpense) {
+        setModalOpen(false);
+      } else {
+        resetFormForNextEntry();
+      }
     } finally {
       setSubmitting(false);
     }
@@ -690,7 +721,16 @@ export function ExpensesPage() {
 
           <button
             type="button"
-            onClick={openAddModal}
+            onClick={() => openAddModal('refund')}
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1322] hover:border-sky-500/40 hover:text-sky-500 px-3.5 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap"
+          >
+            <RotateCcw className="h-4 w-4 text-sky-500" />
+            İade Ekle
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openAddModal('expense')}
             className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition-colors whitespace-nowrap"
           >
             <Plus className="h-4 w-4" />
@@ -785,7 +825,7 @@ export function ExpensesPage() {
           {expenses.length === 0 && (
             <button
               type="button"
-              onClick={openAddModal}
+              onClick={() => openAddModal('expense')}
               className="mt-5 inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white"
             >
               <Plus className="h-4 w-4" />
@@ -922,16 +962,17 @@ export function ExpensesPage() {
                       )}
                     </div>
 
-                    {exp.paymentMethod === 'card' && !isRefund && (
+                    {!isRefund && (
                       <button
                         type="button"
                         onClick={() => setRefundTarget(exp)}
                         disabled={remainingRefundable <= 0.01}
                         title={remainingRefundable <= 0.01 ? 'Tamamı iade edildi' : 'İade Et'}
                         aria-label="İade Et"
-                        className="rounded-lg p-1.5 text-slate-400 hover:bg-emerald-500/10 hover:text-emerald-500 disabled:opacity-35 disabled:pointer-events-none"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-emerald-500/40 hover:bg-emerald-500/10 hover:text-emerald-500 disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap"
                       >
-                        <RotateCcw className="h-4 w-4" />
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span>İade</span>
                       </button>
                     )}
 
@@ -970,11 +1011,14 @@ export function ExpensesPage() {
                   ? editingExpense.entryType === 'refund'
                     ? 'İade Kaydını Düzenle'
                     : 'Harcamayı Düzenle'
+                  : entryType === 'refund'
+                  ? 'Yeni İade (Bağımsız)'
                   : 'Yeni Harcama'}
               </h2>
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
+                aria-label="Kapat"
                 className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <X className="h-4 w-4" />
@@ -982,6 +1026,49 @@ export function ExpensesPage() {
             </div>
 
             <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
+              {/* 0. Kayıt Türü (Bağımsız İade için) */}
+              {!editingExpense && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                    Kayıt Türü
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEntryType('expense')}
+                      className={`flex items-center justify-center gap-1.5 rounded-xl border py-2 px-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                        entryType === 'expense'
+                          ? 'border-emerald-500 bg-emerald-500/10 text-emerald-500'
+                          : 'border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <Plus className="h-4 w-4 shrink-0" />
+                      Harcama
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEntryType('refund');
+                        setIsSplit(false);
+                      }}
+                      className={`flex items-center justify-center gap-1.5 rounded-xl border py-2 px-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                        entryType === 'refund'
+                          ? 'border-sky-500 bg-sky-500/10 text-sky-500'
+                          : 'border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <RotateCcw className="h-4 w-4 shrink-0" />
+                      İade
+                    </button>
+                  </div>
+                  {entryType === 'refund' && (
+                    <p className="mt-1.5 text-[11px] text-sky-600 dark:text-sky-400">
+                      Herhangi bir harcamayla ilişkilendirmeden doğrudan iade kaydı oluşturur; seçili dönem, kart/hesap ve kategori toplamından düşülür.
+                    </p>
+                  )}
+                </div>
+              )}
+
               {/* 1. Ödeme Şekli */}
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
@@ -1055,6 +1142,7 @@ export function ExpensesPage() {
                   Açıklama
                 </label>
                 <input
+                  ref={descriptionInputRef}
                   type="text"
                   required
                   autoComplete="off"
@@ -1384,7 +1472,7 @@ export function ExpensesPage() {
               </div>
 
               {/* 7. Harcamayı bölüştür */}
-              {editingExpense?.entryType !== 'refund' && (
+              {editingExpense?.entryType !== 'refund' && entryType !== 'refund' && (
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#11192b]/70 p-3 space-y-3">
                 <label className="flex items-center justify-between gap-2 text-sm font-medium text-slate-800 dark:text-slate-100 cursor-pointer">
                   <span className="flex items-center gap-2">
@@ -1573,9 +1661,19 @@ export function ExpensesPage() {
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 py-3 text-sm font-semibold text-white transition-colors disabled:opacity-50"
+                className={`w-full rounded-xl py-3 text-sm font-semibold text-white transition-colors disabled:opacity-50 ${
+                  !editingExpense && entryType === 'refund'
+                    ? 'bg-sky-600 hover:bg-sky-500'
+                    : 'bg-emerald-600 hover:bg-emerald-500'
+                }`}
               >
-                {submitting ? 'Kaydediliyor...' : editingExpense ? 'Değişiklikleri Kaydet' : 'Harcama Ekle'}
+                {submitting
+                  ? 'Kaydediliyor...'
+                  : editingExpense
+                  ? 'Değişiklikleri Kaydet'
+                  : entryType === 'refund'
+                  ? 'İade Kaydı Ekle'
+                  : 'Harcama Ekle'}
               </button>
             </form>
           </div>
