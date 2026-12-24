@@ -86,6 +86,10 @@
           "type": "array",
           "description": "Optional custom per-installment amounts matching installmentCount (up to 60 entries)"
         },
+        "personSinglePayment": {
+          "type": "boolean",
+          "description": "When true on an installment expense assigned to a person, reflects as a single lump sum in the person ledger while staying in installments on card and installment views"
+        },
         "dueMonth": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^\\d{4}-\\d{2}$" },
         "isPersonal": { "type": "boolean" },
         "isPaid": { "type": "boolean" },

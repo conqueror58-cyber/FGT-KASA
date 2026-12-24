@@ -82,6 +82,7 @@ export function ExpensesPage() {
   const [installmentCount, setInstallmentCount] = useState('1');
   const [customInstallmentsEnabled, setCustomInstallmentsEnabled] = useState(false);
   const [customInstallments, setCustomInstallments] = useState<string[]>([]);
+  const [personSinglePayment, setPersonSinglePayment] = useState(false);
   const [dueMonth, setDueMonth] = useState(getCurrentMonthKey());
   const [isPersonal, setIsPersonal] = useState(true);
   const [isSplit, setIsSplit] = useState(false);
@@ -216,6 +217,7 @@ export function ExpensesPage() {
     setInstallmentCount('1');
     setCustomInstallmentsEnabled(false);
     setCustomInstallments([]);
+    setPersonSinglePayment(false);
     setDueMonth(computeSuggestedDueMonth(defaultCardId, today));
     setDueMonthTouched(false);
     setIsPersonal(true);
@@ -234,6 +236,7 @@ export function ExpensesPage() {
     setInstallmentCount('1');
     setCustomInstallmentsEnabled(false);
     setCustomInstallments([]);
+    setPersonSinglePayment(false);
     setPersonId('');
     setIsPersonal(true);
     setIsSplit(false);
@@ -266,6 +269,7 @@ export function ExpensesPage() {
       exp.installmentAmounts.length === exp.installmentCount;
     setCustomInstallmentsEnabled(hasCustom);
     setCustomInstallments(hasCustom ? exp.installmentAmounts!.map((n) => String(n)) : []);
+    setPersonSinglePayment(Boolean(exp.personSinglePayment));
     setDueMonth(exp.dueMonth);
     setDueMonthTouched(true);
     setIsPersonal(exp.isPersonal);
@@ -319,6 +323,9 @@ export function ExpensesPage() {
   const handlePersonChange = (newPersonId: string) => {
     setPersonId(newPersonId);
     setIsPersonal(!newPersonId);
+    if (!newPersonId) {
+      setPersonSinglePayment(false);
+    }
   };
 
   const handleCardChange = (newCardId: string) => {
@@ -420,6 +427,7 @@ export function ExpensesPage() {
     const nextCount = Math.min(60, Math.max(1, Math.round(Number(val) || 1)));
     if (nextCount <= 1) {
       setCustomInstallmentsEnabled(false);
+      setPersonSinglePayment(false);
       return;
     }
     if (customInstallmentsEnabled) {
@@ -537,6 +545,7 @@ export function ExpensesPage() {
             date,
             installmentCount: parsedInstallmentCount,
             installmentAmounts: parsedCustom,
+            personSinglePayment: parsedInstallmentCount > 1 ? personSinglePayment : false,
             dueMonth,
             isPaid: editingExpense?.isPaid ?? false,
           },
@@ -572,6 +581,8 @@ export function ExpensesPage() {
           date,
           installmentCount: parsedInstallmentCount,
           installmentAmounts: parsedCustom,
+          personSinglePayment:
+            parsedInstallmentCount > 1 && Boolean(personId) ? personSinglePayment : false,
           dueMonth,
           isPersonal,
           isPaid: editingExpense?.isPaid ?? false,
@@ -933,6 +944,7 @@ export function ExpensesPage() {
                               exp.installmentAmounts.length === exp.installmentCount
                                 ? ' · Özel taksit tutarı'
                                 : ''}
+                              {exp.personId && exp.personSinglePayment ? ' · Kişiye taksitsiz' : ''}
                             </span>
                           </>
                         )}
@@ -1470,6 +1482,54 @@ export function ExpensesPage() {
                   </div>
                 )}
               </div>
+
+              {/* 6b. Başkasına ait taksitli harcamayı kişiye taksitli mi taksitsiz mi yansıt */}
+              {parsedInstallmentCount > 1 && ((!isSplit && Boolean(personId)) || isSplit) && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 space-y-2">
+                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    {isSplit
+                      ? 'Kişi payı kişiye taksitli mi yansısın?'
+                      : 'Bu harcama kişiye taksitli mi yansısın?'}
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPersonSinglePayment(false)}
+                      className={`rounded-xl border py-2 px-2.5 text-xs font-medium transition-colors ${
+                        !personSinglePayment
+                          ? 'border-emerald-500 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                          : 'border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      Evet, taksitli ({parsedInstallmentCount} ay)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPersonSinglePayment(true)}
+                      className={`rounded-xl border py-2 px-2.5 text-xs font-medium transition-colors ${
+                        personSinglePayment
+                          ? 'border-amber-500 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                          : 'border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      Hayır, taksitsiz (tek)
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {personSinglePayment
+                      ? `Kartınızda ${parsedInstallmentCount} taksit görünür; ${
+                          isSplit
+                            ? 'kişi payları'
+                            : people.find((p) => p.id === personId)?.name || 'kişi'
+                        } hesabına ${formatMonthLabel(dueMonth)} döneminde tek kalem (taksitsiz) olarak yansır.`
+                      : `Hem kartınızda hem ${
+                          isSplit
+                            ? 'kişi paylarında'
+                            : `${people.find((p) => p.id === personId)?.name || 'kişi'} hesabında`
+                        } ${parsedInstallmentCount} taksit olarak bölünür.`}
+                  </p>
+                </div>
+              )}
 
               {/* 7. Harcamayı bölüştür */}
               {editingExpense?.entryType !== 'refund' && entryType !== 'refund' && (

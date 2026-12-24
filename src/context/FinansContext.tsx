@@ -64,6 +64,7 @@ import {
   getCurrentMonthKey,
   getExpenseInstallmentSlices,
   getNextDayOccurrence,
+  getPersonExpenseSlices,
   getSignedExpenseAmount,
   getTodayDateStr,
   isDateInPeriod,
@@ -590,7 +591,7 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
       let periodSpent = 0;
       let periodTransactionCount = 0;
       for (const exp of personExpenses) {
-        const slices = getExpenseInstallmentSlices(exp).filter((s) =>
+        const slices = getPersonExpenseSlices(exp).filter((s) =>
           isMonthInPeriod(s.dueMonth, periodPreset, anchorMonth),
         );
         if (slices.length > 0) {
@@ -623,7 +624,7 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
       );
       let periodPaidByPerson = 0;
       for (const exp of personPaidExpenses) {
-        const slices = getExpenseInstallmentSlices(exp).filter((s) =>
+        const slices = getPersonExpenseSlices(exp).filter((s) =>
           isMonthInPeriod(s.dueMonth, periodPreset, anchorMonth),
         );
         if (slices.length > 0) {
@@ -1051,6 +1052,8 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
           : 'card';
       const installmentCount = Math.min(60, Math.max(1, Math.round(Number(data.installmentCount) || 1)));
       const installmentAmounts = sanitizeInstallmentAmounts(data.installmentAmounts, installmentCount);
+      const cleanPersonId = sanitizeId(data.personId);
+      const personSinglePayment = Boolean(data.personSinglePayment && installmentCount > 1 && cleanPersonId);
 
       const payload = {
         ownerId: uid,
@@ -1059,7 +1062,7 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
         cardId: normalizedMethod === 'card' ? sanitizeId(data.cardId) : '',
         accountId: normalizedMethod === 'cash' ? sanitizeId(data.accountId) : '',
         payerPersonId: normalizedMethod === 'person' ? sanitizeId(data.payerPersonId || '') : '',
-        personId: sanitizeId(data.personId),
+        personId: cleanPersonId,
         amount,
         pointsUsed,
         statementAmount,
@@ -1067,6 +1070,7 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
         date: BLUEPRINT_LIMITS.dateRegex.test(data.date) ? data.date : getTodayDateStr(),
         installmentCount,
         installmentAmounts,
+        personSinglePayment,
         dueMonth: BLUEPRINT_LIMITS.monthRegex.test(data.dueMonth) ? data.dueMonth : getCurrentMonthKey(),
         isPersonal: Boolean(data.isPersonal),
         isPaid: Boolean(data.isPaid),
@@ -1100,6 +1104,7 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
             date: payload.date,
             installmentCount: payload.installmentCount,
             installmentAmounts: payload.installmentAmounts,
+            personSinglePayment: payload.personSinglePayment,
             dueMonth: payload.dueMonth,
             isPersonal: payload.isPersonal,
             isPaid: payload.isPaid,
@@ -1228,6 +1233,9 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
           date: BLUEPRINT_LIMITS.dateRegex.test(baseData.date) ? baseData.date : getTodayDateStr(),
           installmentCount: splitInstallmentCount,
           installmentAmounts: entryInstallmentAmounts,
+          personSinglePayment: Boolean(
+            baseData.personSinglePayment && splitInstallmentCount > 1 && entry.personId,
+          ),
           dueMonth: BLUEPRINT_LIMITS.monthRegex.test(baseData.dueMonth) ? baseData.dueMonth : getCurrentMonthKey(),
           isPersonal: entry.isPersonal,
           isPaid: Boolean(baseData.isPaid),
@@ -1278,6 +1286,9 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
             date: baseData.date,
             installmentCount: splitInstallmentCount,
             installmentAmounts: simCustom,
+            personSinglePayment: Boolean(
+              baseData.personSinglePayment && splitInstallmentCount > 1 && entry.personId,
+            ),
             dueMonth: safeDueMonth,
             isPersonal: entry.isPersonal,
             isPaid: Boolean(baseData.isPaid),
@@ -1350,6 +1361,9 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
           date: safeDate,
           installmentCount,
           installmentAmounts: [],
+          personSinglePayment: Boolean(
+            originalExpense.personSinglePayment && installmentCount > 1 && sanitizeId(originalExpense.personId),
+          ),
           dueMonth: safeDueMonth,
           isPersonal: Boolean(originalExpense.isPersonal),
           isPaid: false,
@@ -1406,6 +1420,9 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
             date: BLUEPRINT_LIMITS.dateRegex.test(item.date) ? item.date : getTodayDateStr(),
             installmentCount: itemInstallmentCount,
             installmentAmounts: sanitizeInstallmentAmounts(item.installmentAmounts, itemInstallmentCount),
+            personSinglePayment: Boolean(
+              item.personSinglePayment && itemInstallmentCount > 1 && sanitizeId(item.personId),
+            ),
             dueMonth: BLUEPRINT_LIMITS.monthRegex.test(item.dueMonth) ? item.dueMonth : getCurrentMonthKey(),
             isPersonal: Boolean(item.isPersonal),
             isPaid: Boolean(item.isPaid),
@@ -2346,6 +2363,7 @@ export function FinansProvider({ children }: { children: React.ReactNode }) {
             ...e,
             installmentCount: count,
             installmentAmounts: sanitizeInstallmentAmounts(e.installmentAmounts, count),
+            personSinglePayment: Boolean(e.personSinglePayment && count > 1 && sanitizeId(e.personId)),
           };
         }),
       );

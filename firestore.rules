@@ -110,7 +110,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'description', 'paymentMethod', 'cardId', 'accountId', 'payerPersonId', 'personId',
           'amount', 'pointsUsed', 'statementAmount', 'category', 'date',
-          'installmentCount', 'installmentAmounts', 'dueMonth', 'isPersonal', 'isPaid', 'entryType', 'refundOfExpenseId',
+          'installmentCount', 'installmentAmounts', 'personSinglePayment', 'dueMonth', 'isPersonal', 'isPaid', 'entryType', 'refundOfExpenseId',
           'createdAt', 'updatedAt'
         ])
         && data.ownerId == userId
@@ -139,6 +139,7 @@ service cloud.firestore {
             )
           )
         ))
+        && (!('personSinglePayment' in data) || data.personSinglePayment is bool)
         && isMonthString(data.dueMonth)
         && data.isPersonal is bool
         && data.isPaid is bool
@@ -359,7 +360,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'description', 'paymentMethod', 'cardId', 'accountId', 'payerPersonId', 'personId',
               'amount', 'pointsUsed', 'statementAmount', 'category', 'date',
-              'installmentCount', 'installmentAmounts', 'dueMonth', 'isPersonal', 'isPaid',
+              'installmentCount', 'installmentAmounts', 'personSinglePayment', 'dueMonth', 'isPersonal', 'isPaid',
               'entryType', 'refundOfExpenseId', 'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['isPaid', 'updatedAt'])

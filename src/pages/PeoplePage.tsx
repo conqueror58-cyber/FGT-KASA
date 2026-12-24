@@ -25,9 +25,9 @@ import {
   formatDateTR,
   formatMonthLabel,
   formatTRY,
-  getExpenseInstallmentSlices,
   getMonthOptions,
   getPeriodSubtitle,
+  getPersonExpenseSlices,
   getSignedExpenseAmount,
   getTodayDateStr,
   isMonthInPeriod,
@@ -278,11 +278,12 @@ export function PeoplePage() {
       ) {
         continue;
       }
-      const slices = getExpenseInstallmentSlices(exp);
+      const slices = getPersonExpenseSlices(exp);
       for (const sl of slices) {
         if (stmtMode !== 'all_time' && stmtMode !== 'date_range' && !matchesStatementMonth(sl.dueMonth)) {
           continue;
         }
+        const isSingleForPerson = exp.installmentCount > 1 && Boolean(exp.personSinglePayment);
         expenseRows.push({
           id: `${exp.id}-slice-${sl.sliceIndex}`,
           date: exp.date,
@@ -294,7 +295,11 @@ export function PeoplePage() {
             sl.totalSlices > 1
               ? `${sl.sliceIndex}/${sl.totalSlices} ${exp.entryType === 'refund' ? 'iade' : 'taksit'}`
               : exp.entryType === 'refund'
-              ? 'İade'
+              ? isSingleForPerson
+                ? 'İade (Tek)'
+                : 'İade'
+              : isSingleForPerson
+              ? `Taksitsiz (${exp.installmentCount}t kartta)`
               : 'Peşin',
           amount: sl.amount,
         });
@@ -327,7 +332,7 @@ export function PeoplePage() {
       ) {
         continue;
       }
-      const slices = getExpenseInstallmentSlices(exp);
+      const slices = getPersonExpenseSlices(exp);
       for (const sl of slices) {
         if (stmtMode !== 'all_time' && stmtMode !== 'date_range' && !matchesStatementMonth(sl.dueMonth)) {
           continue;

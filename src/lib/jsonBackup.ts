@@ -183,6 +183,7 @@ export async function parseJsonBackup(file: File): Promise<BackupBundle> {
       date,
       installmentCount,
       installmentAmounts,
+      personSinglePayment: Boolean(e.personSinglePayment && installmentCount > 1 && sanitizeId(e.personId)),
       dueMonth: normalizeMonth(e.dueMonth, date),
       isPersonal: Boolean(e.isPersonal),
       isPaid: Boolean(e.isPaid),

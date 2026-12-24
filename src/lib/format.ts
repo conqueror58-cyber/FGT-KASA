@@ -201,6 +201,26 @@ export function getExpenseInstallmentSlices(expense: Expense): ExpenseInstallmen
   return slices;
 }
 
+export function getPersonExpenseSlices(expense: Expense): ExpenseInstallmentSlice[] {
+  const count = Math.max(1, expense.installmentCount || 1);
+  if (count > 1 && expense.personSinglePayment) {
+    const sign = expense.entryType === 'refund' ? -1 : 1;
+    const baseTotal = expense.pointsUsed ? expense.statementAmount : expense.amount;
+    const day = expense.date.slice(8, 10) || '01';
+    return [
+      {
+        expenseId: expense.id,
+        sliceIndex: 1,
+        totalSlices: 1,
+        dueMonth: expense.dueMonth,
+        sliceDate: `${expense.dueMonth}-${day}`,
+        amount: Number((baseTotal * sign).toFixed(2)),
+      },
+    ];
+  }
+  return getExpenseInstallmentSlices(expense);
+}
+
 export function getNextDayOccurrence(dayOfMonth: number): { dateStr: string; daysLeft: number } {
   const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());

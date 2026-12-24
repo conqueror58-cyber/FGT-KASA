@@ -119,6 +119,7 @@ export interface Expense {
   date: string;
   installmentCount: number;
   installmentAmounts?: number[];
+  personSinglePayment?: boolean;
   dueMonth: string;
   isPersonal: boolean;
   isPaid: boolean;
